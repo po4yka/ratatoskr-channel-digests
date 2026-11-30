@@ -34,7 +34,7 @@ jobs:
     timeout-minutes: 30
     services:
       postgres:
-        image: postgres@sha256:67f41722b7a8cbdb868a44a4995c846eddfdc2973bccb291ce937dce88ad5675
+        image: postgres:17@sha256:97fb53376be3e4fb1a8a61421daa69dcc3bf2fa39bda3259f5245f9a455af1a9
         env:
           POSTGRES_USER: channel_digest
           POSTGRES_PASSWORD: channel_digest
@@ -56,7 +56,7 @@ jobs:
         run: |
           docker run -d --name channel-digest-ci-nats \
             -p 127.0.0.1:14224:4222 \
-            nats@sha256:d4ac35882ac65aff236cd65b9d3fa4d24332c681e1a85f94eedccd3cdd65b1da \
+            nats@sha256:558394a23dd3c36f2d3a64b51865fd09908010e80a542cea5e75c2af543ed62a \
             -js
           for attempt in $(seq 1 30); do
             if bash -c 'exec 3<>/dev/tcp/127.0.0.1/14224'; then
