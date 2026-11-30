@@ -43,7 +43,7 @@ impl SessionMaterial {
         let cipher = XChaCha20Poly1305::new_from_slice(&key).map_err(|_| SessionError::Invalid)?;
         let plaintext = cipher
             .decrypt(
-                XNonce::from_slice(nonce),
+                &XNonce::try_from(nonce).map_err(|_| SessionError::Invalid)?,
                 Payload {
                     msg: ciphertext,
                     aad: AAD,

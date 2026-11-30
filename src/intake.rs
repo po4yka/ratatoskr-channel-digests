@@ -5,11 +5,10 @@ use uuid::Uuid;
 use crate::reports::{OperationReportRow, ReportError};
 use ratatoskr_channel_digest_contracts::{
     ChannelDigestRunRequested, ChannelDigestRunTrigger, ChannelDigestSubscriptionSetRequested,
-    OutputLanguage, SubscriptionDesiredState,
+    OutputLanguage, SubscriptionDesiredState, sha256_hex,
 };
 use ratatoskr_identifiers::{OperationId, TenantRef};
 use ratatoskr_operation_contracts::OperationStatus;
-use sha2::{Digest as _, Sha256};
 
 const SUBSCRIPTION_SUBJECT: &str = "channel_digest.subscription.set_requested.v1";
 const RUN_SUBJECT: &str = "channel_digest.run.requested.v1";
@@ -137,7 +136,7 @@ impl CommandIntake {
             serde_json::from_slice(payload).map_err(|_| IntakeError::Invalid)?;
         let owner_id = command.owner.user_id().0;
         let semantic_key = command.idempotency_key.as_str();
-        let payload_sha256 = format!("{:x}", Sha256::digest(payload));
+        let payload_sha256 = sha256_hex(payload);
         if command.validate_for_publish().is_err() {
             return self
                 .reject(&Rejection {
@@ -256,7 +255,7 @@ impl CommandIntake {
             message_id,
             subject: kind.subject(),
             semantic_key: &format!("invalid:{message_id}"),
-            payload_sha256: &format!("{:x}", Sha256::digest(digest)),
+            payload_sha256: &sha256_hex(&digest),
             operation_id: operation_id.0,
             owner_id: owner.user_id().0,
             reason: RejectionReason::CommandInvalid,
@@ -316,7 +315,7 @@ impl CommandIntake {
             serde_json::from_slice(payload).map_err(|_| IntakeError::Invalid)?;
         let owner_id = command.owner.user_id().0;
         let semantic_key = command.idempotency_key.as_str();
-        let payload_sha256 = format!("{:x}", Sha256::digest(payload));
+        let payload_sha256 = sha256_hex(payload);
         let invalid = Rejection {
             message_id,
             subject: RUN_SUBJECT,

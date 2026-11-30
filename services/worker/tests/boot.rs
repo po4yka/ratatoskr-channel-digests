@@ -27,7 +27,7 @@ fn worker_liveness_is_separate_from_dependency_readiness_and_drains()
     let nonce = [3_u8; 24];
     let ciphertext = cipher
         .encrypt(
-            XNonce::from_slice(&nonce),
+            &XNonce::from(nonce),
             Payload {
                 msg: b"synthetic-session",
                 aad: b"ratatoskr-channel-digests-session-v1",
@@ -75,7 +75,7 @@ fn the_worker_logs_a_warning_from_library_code() -> Result<(), Box<dyn std::erro
     let nonce = [6_u8; 24];
     let ciphertext = XChaCha20Poly1305::new((&session_key).into())
         .encrypt(
-            XNonce::from_slice(&nonce),
+            &XNonce::from(nonce),
             Payload {
                 msg: b"synthetic-unreachable-provider-session",
                 aad: b"ratatoskr-channel-digests-session-v1",
@@ -206,7 +206,7 @@ async fn worker_consumes_only_preprovisioned_topology_while_provider_is_unready(
     let nonce = [4_u8; 24];
     let ciphertext = cipher
         .encrypt(
-            XNonce::from_slice(&nonce),
+            &XNonce::from(nonce),
             Payload {
                 msg: b"synthetic-invalid-provider-session",
                 aad: b"ratatoskr-channel-digests-session-v1",

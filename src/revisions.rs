@@ -1,6 +1,6 @@
 //! Immutable normalized post-revision persistence.
 
-use sha2::{Digest as _, Sha256};
+use ratatoskr_channel_digest_contracts::sha256_hex;
 use uuid::Uuid;
 
 /// One bounded normalized provider observation.
@@ -69,7 +69,7 @@ impl RevisionRepository {
     ///
     /// Returns a content-free storage class on any database rejection.
     pub async fn append(&self, observed: &ObservedRevision<'_>) -> Result<Uuid, RevisionError> {
-        let digest = format!("{:x}", Sha256::digest(observed.body.as_bytes()));
+        let digest = sha256_hex(observed.body.as_bytes());
         let row: (Uuid,) = sqlx::query_as(
             "select channel_digests.append_revision($1, $2, $3, $4, $5, $6, $7::timestamptz, $8::timestamptz)",
         )

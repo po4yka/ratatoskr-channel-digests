@@ -359,7 +359,11 @@ fn a_database_failure_while_reading_a_manifest_is_503() -> TestResult {
     // A throwaway database whose manifest table is dropped under the running API, so the read fails
     // there and the shared test database is never touched.
     let name = format!("digest_503_{}", Uuid::now_v7().simple());
-    runtime.block_on(sqlx::query(&format!("create database {name}")).execute(database.pool()))?;
+    // `name` holds only a generated UUID in hex, so the identifier is safe to splice.
+    runtime.block_on(
+        sqlx::query(sqlx::AssertSqlSafe(format!("create database {name}")))
+            .execute(database.pool()),
+    )?;
     let url = common::database_url();
     let (base, _) = url.rsplit_once('/').ok_or("database url has no name")?;
     let broken_url = format!("{base}/{name}");
@@ -392,7 +396,10 @@ fn a_database_failure_while_reading_a_manifest_is_503() -> TestResult {
         )
     });
     runtime.block_on(
-        sqlx::query(&format!("drop database {name} with (force)")).execute(database.pool()),
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "drop database {name} with (force)"
+        )))
+        .execute(database.pool()),
     )?;
     dropped?;
     let response = outcome?;

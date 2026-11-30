@@ -7,9 +7,9 @@ use crate::{CanonicalManifest, IntakeOutcome};
 use ratatoskr_channel_digest_contracts::{
     ChannelDigestRecapFailureCode, KnowledgeChannelDigestRecapCompleted,
     KnowledgeChannelDigestRecapFailed, KnowledgeChannelDigestRecapRequested, OutputLanguage,
+    sha256_hex,
 };
 use ratatoskr_operation_contracts::OperationStatus;
-use sha2::Digest as _;
 use sqlx::PgConnection;
 
 /// Safe digest coordination failure.
@@ -384,7 +384,7 @@ impl DigestCoordinator {
         )
         .bind(message_id)
         .bind(&semantic_key)
-        .bind(format!("{:x}", sha2::Sha256::digest(completion)))
+        .bind(sha256_hex(completion))
         .fetch_optional(&mut *transaction)
         .await
         .map_err(|_| CoordinatorError::Storage)?;
@@ -493,7 +493,7 @@ impl DigestCoordinator {
         )
         .bind(message_id)
         .bind(&semantic_key)
-        .bind(format!("{:x}", sha2::Sha256::digest(failure)))
+        .bind(sha256_hex(failure))
         .fetch_optional(&mut *transaction)
         .await
         .map_err(|_| CoordinatorError::Storage)?;
@@ -573,7 +573,7 @@ impl DigestCoordinator {
         if !occurrence_key.starts_with("schedule-occurrence:") {
             return Err(CoordinatorError::Invalid);
         }
-        let payload_sha256 = format!("{:x}", sha2::Sha256::digest(payload));
+        let payload_sha256 = sha256_hex(payload);
         let mut transaction = self
             .pool
             .begin()

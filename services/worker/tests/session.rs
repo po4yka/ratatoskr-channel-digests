@@ -89,7 +89,7 @@ fn write_encrypted_session(
     let cipher = XChaCha20Poly1305::new(key.into());
     let ciphertext = cipher
         .encrypt(
-            XNonce::from_slice(&nonce),
+            &XNonce::from(nonce),
             Payload {
                 msg: plaintext,
                 aad: b"ratatoskr-channel-digests-session-v1",

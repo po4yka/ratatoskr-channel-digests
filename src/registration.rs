@@ -4,14 +4,13 @@
 //! at worker start. Platform upserts on `(service_name, name)`, so the command is sent again only
 //! when the configured owner, cron expression or enablement differs from what was queued last.
 
-use ratatoskr_channel_digest_contracts::ChannelDigestScheduleOccurrenceRequested;
+use ratatoskr_channel_digest_contracts::{ChannelDigestScheduleOccurrenceRequested, sha256_hex};
 use ratatoskr_event_envelope::CommandPayload as _;
 use ratatoskr_identifiers::{Extensions, UserId};
 use ratatoskr_operation_contracts::{
     OperationKind, PlatformScheduleRegistrationRequested, ScheduleCronExpression,
     ScheduleRegistrationLabel,
 };
-use sha2::{Digest as _, Sha256};
 use uuid::Uuid;
 
 use crate::ScheduleConfig;
@@ -58,12 +57,12 @@ pub async fn enqueue_schedule_registration(
         return Ok(RegistrationOutcome::Skipped);
     };
     let payload = serde_json::to_value(registration(schedule)?).map_err(|_| RegistrationError)?;
-    let semantic_key = format!(
-        "{:x}",
-        Sha256::digest(format!(
+    let semantic_key = sha256_hex(
+        format!(
             "{}|{}|{}",
             schedule.owner_user_id, schedule.cron_expression, schedule.enabled
-        ))
+        )
+        .as_bytes(),
     );
     let mut transaction = pool.begin().await.map_err(|_| RegistrationError)?;
     let latest: Option<(String,)> = sqlx::query_as(
