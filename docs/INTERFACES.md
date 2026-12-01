@@ -65,6 +65,10 @@ The API calls exactly
 with its dedicated bearer secret. It follows no redirects, performs no automatic retry, and accepts
 at most 65,536 response bytes within the configured connect and request deadlines.
 
+The HTTP client is built without TLS on purpose: it is the only HTTP client, it talks plain HTTP to
+a loopback service, and `src/config.rs` refuses any other address. A future non-loopback HTTP client
+must add TLS with compiled-in roots.
+
 Platform publishes subscription and run mutations through Contracts instead of bypassing the
 durable command path. Knowledge retrieves an owner-bound immutable manifest through the same
 service-authenticated boundary.

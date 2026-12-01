@@ -31,6 +31,9 @@ ratatoskr-error-contracts = { git = "https://github.com/po4yka/ratatoskr-contrac
 ratatoskr-event-envelope = { git = "https://github.com/po4yka/ratatoskr-contracts.git", rev = "1756034314a15d3a83d5c7d15b172da502990e98" }
 ratatoskr-identifiers = { git = "https://github.com/po4yka/ratatoskr-contracts.git", rev = "1756034314a15d3a83d5c7d15b172da502990e98" }
 ratatoskr-operation-contracts = { git = "https://github.com/po4yka/ratatoskr-contracts.git", rev = "1756034314a15d3a83d5c7d15b172da502990e98" }
+# No TLS feature, on purpose: the only HTTP client talks plain HTTP to a loopback service, and
+# `src/config.rs` refuses any other address. A future non-loopback client must add TLS with
+# compiled-in roots.
 reqwest = { version = "0.13.5", default-features = false, features = ["stream"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.151"
