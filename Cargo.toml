@@ -25,25 +25,27 @@ futures-util = "0.3.34"
 grammers-client = "0.12.0"
 grammers-mtsender = "0.12.0"
 grammers-session = { version = "0.12.0", default-features = false, features = ["serde"] }
-jiff = "0.2.46"
-ratatoskr-channel-digest-contracts = { git = "https://github.com/po4yka/ratatoskr-contracts.git", rev = "6d0c927a2c21e54f93b2d293c809460d7119320f" }
-ratatoskr-error-contracts = { git = "https://github.com/po4yka/ratatoskr-contracts.git", rev = "6d0c927a2c21e54f93b2d293c809460d7119320f" }
-ratatoskr-event-envelope = { git = "https://github.com/po4yka/ratatoskr-contracts.git", rev = "6d0c927a2c21e54f93b2d293c809460d7119320f" }
-ratatoskr-identifiers = { git = "https://github.com/po4yka/ratatoskr-contracts.git", rev = "6d0c927a2c21e54f93b2d293c809460d7119320f" }
-ratatoskr-operation-contracts = { git = "https://github.com/po4yka/ratatoskr-contracts.git", rev = "6d0c927a2c21e54f93b2d293c809460d7119320f" }
+jiff = "1.1.1"
+# grammers 0.12 returns jiff 0.2 timestamps; only `src/provider.rs` touches this major.
+jiff02 = { package = "jiff", version = "0.2.46" }
+ratatoskr-channel-digest-contracts = { git = "https://github.com/po4yka/ratatoskr-contracts.git", rev = "a742aed1a60762d87cd07be516c56dd34564e0d2" }
+ratatoskr-error-contracts = { git = "https://github.com/po4yka/ratatoskr-contracts.git", rev = "a742aed1a60762d87cd07be516c56dd34564e0d2" }
+ratatoskr-event-envelope = { git = "https://github.com/po4yka/ratatoskr-contracts.git", rev = "a742aed1a60762d87cd07be516c56dd34564e0d2" }
+ratatoskr-identifiers = { git = "https://github.com/po4yka/ratatoskr-contracts.git", rev = "a742aed1a60762d87cd07be516c56dd34564e0d2" }
+ratatoskr-operation-contracts = { git = "https://github.com/po4yka/ratatoskr-contracts.git", rev = "a742aed1a60762d87cd07be516c56dd34564e0d2" }
 # No TLS feature, on purpose: the only HTTP client talks plain HTTP to a loopback service, and
 # `src/config.rs` refuses any other address. A future non-loopback client must add TLS with
 # compiled-in roots.
 reqwest = { version = "0.13.5", default-features = false, features = ["stream"] }
-serde = { version = "1.0.229", features = ["derive"] }
+serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 sha2 = "0.11.3"
 sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "tls-rustls-ring", "postgres", "json", "uuid"] }
 thiserror = "2.0.21"
-tokio = { version = "1.54.1", features = ["fs", "io-util", "macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
+tokio = { version = "1.54.2", features = ["fs", "io-util", "macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
 tower = { version = "0.5.3", features = ["util"] }
-tracing = "0.1.44"
-tracing-subscriber = { version = "0.3.23", default-features = false, features = ["ansi", "env-filter", "fmt", "json", "registry"] }
+tracing = "0.1.45"
+tracing-subscriber = { version = "0.3.24", default-features = false, features = ["ansi", "env-filter", "fmt", "json", "registry"] }
 uuid = { version = "1.29.3", features = ["serde", "v7"] }
 
 [dependencies]
@@ -55,6 +57,7 @@ grammers-client.workspace = true
 grammers-mtsender.workspace = true
 grammers-session.workspace = true
 jiff.workspace = true
+jiff02.workspace = true
 ratatoskr-channel-digest-contracts.workspace = true
 ratatoskr-error-contracts.workspace = true
 ratatoskr-event-envelope.workspace = true

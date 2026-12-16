@@ -298,9 +298,9 @@ struct PersistedSession {
 }
 
 /// Formats a provider publication instant as RFC 3339 with an explicit `+00:00` offset.
-fn publication_timestamp(timestamp: jiff::Timestamp) -> String {
+fn publication_timestamp(timestamp: jiff02::Timestamp) -> String {
     timestamp
-        .display_with_offset(jiff::tz::Offset::UTC)
+        .display_with_offset(jiff02::tz::Offset::UTC)
         .to_string()
 }
 
@@ -308,7 +308,7 @@ fn publication_timestamp(timestamp: jiff::Timestamp) -> String {
 mod timestamp_tests {
     #[test]
     fn publication_timestamp_keeps_explicit_utc_offset() {
-        let timestamp = "2026-01-01T03:14:15Z".parse::<jiff::Timestamp>().unwrap();
+        let timestamp = "2026-01-01T03:14:15Z".parse::<jiff02::Timestamp>().unwrap();
         assert_eq!(
             super::publication_timestamp(timestamp),
             "2026-01-01T03:14:15+00:00"
