@@ -39,23 +39,24 @@ struct FakeProvider {
 impl PublicChannelProvider for FakeProvider {
     type Channel = String;
 
-    async fn resolve_public_channel(
+    fn resolve_public_channel(
         &self,
         username: &PublicChannelUsername,
-    ) -> Result<Self::Channel, ProviderError> {
+    ) -> impl Future<Output = Result<Self::Channel, ProviderError>> + Send {
         self.calls.fetch_add(1, Ordering::Relaxed);
-        Ok(username.as_str().to_owned())
+        std::future::ready(Ok(username.as_str().to_owned()))
     }
 
-    async fn fetch_public_posts(
+    fn fetch_public_posts(
         &self,
         _channel: &Self::Channel,
         _before_message_id: Option<i64>,
         _limit: usize,
-    ) -> Result<ratatoskr_channel_digests::ProviderPage, ProviderError> {
-        Ok(ratatoskr_channel_digests::ProviderPage {
+    ) -> impl Future<Output = Result<ratatoskr_channel_digests::ProviderPage, ProviderError>> + Send
+    {
+        std::future::ready(Ok(ratatoskr_channel_digests::ProviderPage {
             posts: Vec::new(),
             next_before_message_id: None,
-        })
+        }))
     }
 }

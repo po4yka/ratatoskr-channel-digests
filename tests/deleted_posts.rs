@@ -522,19 +522,9 @@ impl ChannelPages {
     }
 }
 
-impl PublicChannelProvider for ChannelPages {
-    type Channel = String;
-
-    async fn resolve_public_channel(
+impl ChannelPages {
+    fn next_page(
         &self,
-        username: &PublicChannelUsername,
-    ) -> Result<Self::Channel, ProviderError> {
-        Ok(username.as_str().to_owned())
-    }
-
-    async fn fetch_public_posts(
-        &self,
-        _channel: &Self::Channel,
         before_message_id: Option<i64>,
         limit: usize,
     ) -> Result<ProviderPage, ProviderError> {
@@ -558,5 +548,25 @@ impl PublicChannelProvider for ChannelPages {
             posts: eligible,
             next_before_message_id,
         })
+    }
+}
+
+impl PublicChannelProvider for ChannelPages {
+    type Channel = String;
+
+    fn resolve_public_channel(
+        &self,
+        username: &PublicChannelUsername,
+    ) -> impl Future<Output = Result<Self::Channel, ProviderError>> + Send {
+        std::future::ready(Ok(username.as_str().to_owned()))
+    }
+
+    fn fetch_public_posts(
+        &self,
+        _channel: &Self::Channel,
+        before_message_id: Option<i64>,
+        limit: usize,
+    ) -> impl Future<Output = Result<ProviderPage, ProviderError>> + Send {
+        std::future::ready(self.next_page(before_message_id, limit))
     }
 }

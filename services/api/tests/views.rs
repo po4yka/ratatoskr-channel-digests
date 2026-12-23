@@ -30,7 +30,7 @@ fn ready_requires_bearer_only() -> TestResult {
         "the bearer alone authorizes readiness"
     );
     assert_no_store(&ready);
-    assert!(response_body(&ready)?.is_empty());
+    assert_eq!(response_body(&ready)?, "");
     for (secret, owner) in [
         (None, None),
         (Some("wrong-secret"), None),
@@ -284,7 +284,7 @@ fn a_minimized_manifest_is_410_with_an_empty_body_for_a_caller_that_proves_its_c
             .contains("content-type: application/json"),
         "a gone manifest has no JSON body: {response}"
     );
-    assert!(response_body(&response)?.is_empty());
+    assert_eq!(response_body(&response)?, "");
     runtime.block_on(database.close());
     Ok(())
 }
@@ -405,7 +405,7 @@ fn a_database_failure_while_reading_a_manifest_is_503() -> TestResult {
     let response = outcome?;
 
     assert_eq!(status(&response)?, 503);
-    assert!(response_body(&response)?.is_empty());
+    assert_eq!(response_body(&response)?, "");
     runtime.block_on(database.close());
     Ok(())
 }

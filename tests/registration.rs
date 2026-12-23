@@ -99,7 +99,7 @@ async fn registration_is_skipped_without_an_owner() -> Result<(), Box<dyn std::e
         enqueue_schedule_registration(database.pool(), None).await?,
         RegistrationOutcome::Skipped
     );
-    assert!(rows(database.pool()).await?.is_empty());
+    assert_eq!(rows(database.pool()).await?.len(), 0);
     database.close().await;
     Ok(())
 }

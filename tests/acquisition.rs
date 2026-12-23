@@ -371,22 +371,8 @@ impl FakeProvider {
     }
 }
 
-impl PublicChannelProvider for FakeProvider {
-    type Channel = String;
-
-    async fn resolve_public_channel(
-        &self,
-        username: &PublicChannelUsername,
-    ) -> Result<String, ProviderError> {
-        Ok(username.as_str().to_owned())
-    }
-
-    async fn fetch_public_posts(
-        &self,
-        _channel: &String,
-        before: Option<i64>,
-        _limit: usize,
-    ) -> Result<ProviderPage, ProviderError> {
+impl FakeProvider {
+    fn next_page(&self, before: Option<i64>) -> Result<ProviderPage, ProviderError> {
         self.calls
             .lock()
             .map_err(|_| ProviderError::Unavailable)?
@@ -399,33 +385,59 @@ impl PublicChannelProvider for FakeProvider {
     }
 }
 
+impl PublicChannelProvider for FakeProvider {
+    type Channel = String;
+
+    fn resolve_public_channel(
+        &self,
+        username: &PublicChannelUsername,
+    ) -> impl Future<Output = Result<String, ProviderError>> + Send {
+        std::future::ready(Ok(username.as_str().to_owned()))
+    }
+
+    fn fetch_public_posts(
+        &self,
+        _channel: &String,
+        before: Option<i64>,
+        _limit: usize,
+    ) -> impl Future<Output = Result<ProviderPage, ProviderError>> + Send {
+        std::future::ready(self.next_page(before))
+    }
+}
+
 #[derive(Debug)]
 struct FloodProvider {
     calls: Arc<Mutex<usize>>,
     wait: bool,
 }
 
-impl PublicChannelProvider for FloodProvider {
-    type Channel = String;
-
-    async fn resolve_public_channel(
-        &self,
-        username: &PublicChannelUsername,
-    ) -> Result<String, ProviderError> {
-        Ok(username.as_str().to_owned())
-    }
-
-    async fn fetch_public_posts(
-        &self,
-        _channel: &String,
-        _before: Option<i64>,
-        _limit: usize,
-    ) -> Result<ProviderPage, ProviderError> {
+impl FloodProvider {
+    fn next_page(&self) -> Result<ProviderPage, ProviderError> {
         *self.calls.lock().map_err(|_| ProviderError::Unavailable)? += 1;
         if self.wait {
             Err(ProviderError::FloodWait(Duration::from_mins(1)))
         } else {
             Ok(page([(7, "too early")], None))
         }
+    }
+}
+
+impl PublicChannelProvider for FloodProvider {
+    type Channel = String;
+
+    fn resolve_public_channel(
+        &self,
+        username: &PublicChannelUsername,
+    ) -> impl Future<Output = Result<String, ProviderError>> + Send {
+        std::future::ready(Ok(username.as_str().to_owned()))
+    }
+
+    fn fetch_public_posts(
+        &self,
+        _channel: &String,
+        _before: Option<i64>,
+        _limit: usize,
+    ) -> impl Future<Output = Result<ProviderPage, ProviderError>> + Send {
+        std::future::ready(self.next_page())
     }
 }

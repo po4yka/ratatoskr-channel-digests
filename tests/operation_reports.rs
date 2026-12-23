@@ -44,9 +44,9 @@ async fn subscription_set_reports_succeeded_not_completed() -> TestResult {
         report.stage.as_ref().map(OperationStage::as_str),
         Some("applied")
     );
-    assert!(report.results.is_empty());
+    assert_eq!(report.results, []);
     assert!(report.error.is_none());
-    assert!(report.warnings.is_empty());
+    assert_eq!(report.warnings, []);
     database.close().await;
     Ok(())
 }
@@ -223,7 +223,7 @@ async fn completion_without_omitted_sources_reports_succeeded_with_the_result_re
     let reports = raw_reports(database.pool(), operation).await?;
     assert_eq!(statuses(&reports), ["queued", "running", "succeeded"]);
     let report = typed(&reports, 2)?;
-    assert!(report.warnings.is_empty());
+    assert_eq!(report.warnings, []);
     assert_eq!(report.results.len(), 1);
     assert_eq!(
         report.results[0].target.to_wire(),
@@ -274,7 +274,7 @@ async fn knowledge_failure_reports_failed_with_mapped_code() -> TestResult {
             format!("channel_digest.recap.{failure_code}")
         );
         assert_eq!(error.retryable, retryable, "{failure_code}");
-        assert!(report.results.is_empty());
+        assert_eq!(report.results, []);
     }
     database.close().await;
     Ok(())
@@ -756,24 +756,25 @@ impl PageProvider {
 impl PublicChannelProvider for PageProvider {
     type Channel = String;
 
-    async fn resolve_public_channel(
+    fn resolve_public_channel(
         &self,
         username: &PublicChannelUsername,
-    ) -> Result<Self::Channel, ProviderError> {
-        Ok(username.as_str().to_owned())
+    ) -> impl Future<Output = Result<Self::Channel, ProviderError>> + Send {
+        std::future::ready(Ok(username.as_str().to_owned()))
     }
 
-    async fn fetch_public_posts(
+    fn fetch_public_posts(
         &self,
         _channel: &Self::Channel,
         _before_message_id: Option<i64>,
         _limit: usize,
-    ) -> Result<ProviderPage, ProviderError> {
-        self.0
-            .lock()
-            .map_err(|_| ProviderError::Unavailable)?
-            .take()
-            .ok_or(ProviderError::Unavailable)
+    ) -> impl Future<Output = Result<ProviderPage, ProviderError>> + Send {
+        std::future::ready(
+            self.0
+                .lock()
+                .map_err(|_| ProviderError::Unavailable)
+                .and_then(|mut slot| slot.take().ok_or(ProviderError::Unavailable)),
+        )
     }
 }
 
@@ -783,20 +784,20 @@ struct UnavailableProvider;
 impl PublicChannelProvider for UnavailableProvider {
     type Channel = String;
 
-    async fn resolve_public_channel(
+    fn resolve_public_channel(
         &self,
         _username: &PublicChannelUsername,
-    ) -> Result<Self::Channel, ProviderError> {
-        Err(ProviderError::Unavailable)
+    ) -> impl Future<Output = Result<Self::Channel, ProviderError>> + Send {
+        std::future::ready(Err(ProviderError::Unavailable))
     }
 
-    async fn fetch_public_posts(
+    fn fetch_public_posts(
         &self,
         _channel: &Self::Channel,
         _before_message_id: Option<i64>,
         _limit: usize,
-    ) -> Result<ProviderPage, ProviderError> {
-        Err(ProviderError::Unavailable)
+    ) -> impl Future<Output = Result<ProviderPage, ProviderError>> + Send {
+        std::future::ready(Err(ProviderError::Unavailable))
     }
 }
 
@@ -806,19 +807,19 @@ struct WaitProvider;
 impl PublicChannelProvider for WaitProvider {
     type Channel = String;
 
-    async fn resolve_public_channel(
+    fn resolve_public_channel(
         &self,
         username: &PublicChannelUsername,
-    ) -> Result<Self::Channel, ProviderError> {
-        Ok(username.as_str().to_owned())
+    ) -> impl Future<Output = Result<Self::Channel, ProviderError>> + Send {
+        std::future::ready(Ok(username.as_str().to_owned()))
     }
 
-    async fn fetch_public_posts(
+    fn fetch_public_posts(
         &self,
         _channel: &Self::Channel,
         _before_message_id: Option<i64>,
         _limit: usize,
-    ) -> Result<ProviderPage, ProviderError> {
-        Err(ProviderError::FloodWait(Duration::from_mins(1)))
+    ) -> impl Future<Output = Result<ProviderPage, ProviderError>> + Send {
+        std::future::ready(Err(ProviderError::FloodWait(Duration::from_mins(1))))
     }
 }

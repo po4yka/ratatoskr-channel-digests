@@ -35,7 +35,7 @@ const FRAGMENT: &str = concat!(
 const PLACEHOLDER: &str = "UREPLACE_ME_WITH_THE_PUBLIC_NKEY_OF_RATATOSKR_CHANNEL_DIGESTS_";
 /// The image CI already starts for `JetStream`, used when no `nats-server` binary is installed.
 const NATS_IMAGE: &str =
-    "nats@sha256:558394a23dd3c36f2d3a64b51865fd09908010e80a542cea5e75c2af543ed62a";
+    "nats@sha256:fa092d225d8f01cf6a2e8dd0cb51f2dc9457a4cabc47996c18eb1c0bd79aa523";
 
 /// The inbox prefix of S03 and R3-01: the one subscription this identity is granted.
 const INBOX_PREFIX: &str = "_INBOX_channel_digests";

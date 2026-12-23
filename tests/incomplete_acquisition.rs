@@ -197,7 +197,7 @@ async fn a_complete_acquisition_still_settles_succeeded() -> TestResult {
     assert_eq!(run_state(database.pool(), run_id).await?.0, "completed");
     let reports = raw_reports(database.pool(), operation).await?;
     assert_eq!(terminal_statuses(&reports), ["succeeded"]);
-    assert!(typed(&reports, reports.len() - 1)?.warnings.is_empty());
+    assert_eq!(typed(&reports, reports.len() - 1)?.warnings, []);
     database.close().await;
     Ok(())
 }
@@ -304,7 +304,7 @@ async fn deep_history_with_the_window_satisfied_on_page_one_is_not_partial() -> 
     assert_eq!(result_outcome(database.pool(), run_id).await?, "completed");
     let reports = raw_reports(database.pool(), operation).await?;
     assert_eq!(terminal_statuses(&reports), ["succeeded"]);
-    assert!(typed(&reports, reports.len() - 1)?.warnings.is_empty());
+    assert_eq!(typed(&reports, reports.len() - 1)?.warnings, []);
     database.close().await;
     Ok(())
 }
@@ -780,22 +780,8 @@ impl ScriptedProvider {
     }
 }
 
-impl PublicChannelProvider for ScriptedProvider {
-    type Channel = String;
-
-    async fn resolve_public_channel(
-        &self,
-        username: &PublicChannelUsername,
-    ) -> Result<Self::Channel, ProviderError> {
-        Ok(username.as_str().to_owned())
-    }
-
-    async fn fetch_public_posts(
-        &self,
-        channel: &Self::Channel,
-        _before_message_id: Option<i64>,
-        _limit: usize,
-    ) -> Result<ProviderPage, ProviderError> {
+impl ScriptedProvider {
+    fn next_page(&self, channel: &str) -> Result<ProviderPage, ProviderError> {
         self.calls.fetch_add(1, Ordering::SeqCst);
         let step = self
             .scripts
@@ -807,5 +793,25 @@ impl PublicChannelProvider for ScriptedProvider {
             Some(Step::Page(page)) => Ok(page),
             Some(Step::Unavailable) | None => Err(ProviderError::Unavailable),
         }
+    }
+}
+
+impl PublicChannelProvider for ScriptedProvider {
+    type Channel = String;
+
+    fn resolve_public_channel(
+        &self,
+        username: &PublicChannelUsername,
+    ) -> impl Future<Output = Result<Self::Channel, ProviderError>> + Send {
+        std::future::ready(Ok(username.as_str().to_owned()))
+    }
+
+    fn fetch_public_posts(
+        &self,
+        channel: &Self::Channel,
+        _before_message_id: Option<i64>,
+        _limit: usize,
+    ) -> impl Future<Output = Result<ProviderPage, ProviderError>> + Send {
+        std::future::ready(self.next_page(channel))
     }
 }

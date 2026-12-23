@@ -142,25 +142,25 @@ struct TwoPages(Mutex<VecDeque<Option<ProviderPage>>>);
 impl PublicChannelProvider for TwoPages {
     type Channel = String;
 
-    async fn resolve_public_channel(
+    fn resolve_public_channel(
         &self,
         username: &PublicChannelUsername,
-    ) -> Result<Self::Channel, ProviderError> {
-        Ok(username.as_str().to_owned())
+    ) -> impl Future<Output = Result<Self::Channel, ProviderError>> + Send {
+        std::future::ready(Ok(username.as_str().to_owned()))
     }
 
-    async fn fetch_public_posts(
+    fn fetch_public_posts(
         &self,
         _channel: &Self::Channel,
         _before_message_id: Option<i64>,
         _limit: usize,
-    ) -> Result<ProviderPage, ProviderError> {
-        self.0
-            .lock()
-            .map_err(|_| ProviderError::Unavailable)?
-            .pop_front()
-            .flatten()
-            .ok_or(ProviderError::Unavailable)
+    ) -> impl Future<Output = Result<ProviderPage, ProviderError>> + Send {
+        std::future::ready(
+            self.0
+                .lock()
+                .map_err(|_| ProviderError::Unavailable)
+                .and_then(|mut slot| slot.pop_front().flatten().ok_or(ProviderError::Unavailable)),
+        )
     }
 }
 

@@ -251,25 +251,25 @@ struct SeededChannels;
 impl PublicChannelProvider for SeededChannels {
     type Channel = String;
 
-    async fn resolve_public_channel(
+    fn resolve_public_channel(
         &self,
         username: &PublicChannelUsername,
-    ) -> Result<Self::Channel, ProviderError> {
-        Ok(username.as_str().to_owned())
+    ) -> impl Future<Output = Result<Self::Channel, ProviderError>> + Send {
+        std::future::ready(Ok(username.as_str().to_owned()))
     }
 
-    async fn fetch_public_posts(
+    fn fetch_public_posts(
         &self,
         channel: &Self::Channel,
         _before_message_id: Option<i64>,
         _limit: usize,
-    ) -> Result<ProviderPage, ProviderError> {
+    ) -> impl Future<Output = Result<ProviderPage, ProviderError>> + Send {
         let (message_id, body, published_at) = if channel == "manifest_alpha" {
             (17, "edited text", "2026-08-29T08:00:00Z")
         } else {
             (4, "bravo post", "2026-08-29T07:00:00Z")
         };
-        Ok(ProviderPage {
+        std::future::ready(Ok(ProviderPage {
             posts: vec![ProviderPost {
                 message_id,
                 body: body.to_owned(),
@@ -277,6 +277,6 @@ impl PublicChannelProvider for SeededChannels {
                 deleted: false,
             }],
             next_before_message_id: None,
-        })
+        }))
     }
 }

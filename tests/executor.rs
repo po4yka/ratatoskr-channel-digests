@@ -274,24 +274,25 @@ struct FakeProvider(Mutex<Option<ProviderPage>>);
 impl PublicChannelProvider for FakeProvider {
     type Channel = String;
 
-    async fn resolve_public_channel(
+    fn resolve_public_channel(
         &self,
         username: &PublicChannelUsername,
-    ) -> Result<Self::Channel, ProviderError> {
-        Ok(username.as_str().to_owned())
+    ) -> impl Future<Output = Result<Self::Channel, ProviderError>> + Send {
+        std::future::ready(Ok(username.as_str().to_owned()))
     }
 
-    async fn fetch_public_posts(
+    fn fetch_public_posts(
         &self,
         _channel: &Self::Channel,
         _before_message_id: Option<i64>,
         _limit: usize,
-    ) -> Result<ProviderPage, ProviderError> {
-        self.0
-            .lock()
-            .map_err(|_| ProviderError::Unavailable)?
-            .take()
-            .ok_or(ProviderError::Unavailable)
+    ) -> impl Future<Output = Result<ProviderPage, ProviderError>> + Send {
+        std::future::ready(
+            self.0
+                .lock()
+                .map_err(|_| ProviderError::Unavailable)
+                .and_then(|mut slot| slot.take().ok_or(ProviderError::Unavailable)),
+        )
     }
 }
 
@@ -301,20 +302,20 @@ struct WaitProvider;
 impl PublicChannelProvider for WaitProvider {
     type Channel = String;
 
-    async fn resolve_public_channel(
+    fn resolve_public_channel(
         &self,
         username: &PublicChannelUsername,
-    ) -> Result<Self::Channel, ProviderError> {
-        Ok(username.as_str().to_owned())
+    ) -> impl Future<Output = Result<Self::Channel, ProviderError>> + Send {
+        std::future::ready(Ok(username.as_str().to_owned()))
     }
 
-    async fn fetch_public_posts(
+    fn fetch_public_posts(
         &self,
         _channel: &Self::Channel,
         _before_message_id: Option<i64>,
         _limit: usize,
-    ) -> Result<ProviderPage, ProviderError> {
-        Err(ProviderError::FloodWait(Duration::from_mins(1)))
+    ) -> impl Future<Output = Result<ProviderPage, ProviderError>> + Send {
+        std::future::ready(Err(ProviderError::FloodWait(Duration::from_mins(1))))
     }
 }
 
@@ -324,20 +325,20 @@ struct SelectiveProvider;
 impl PublicChannelProvider for SelectiveProvider {
     type Channel = String;
 
-    async fn resolve_public_channel(
+    fn resolve_public_channel(
         &self,
         username: &PublicChannelUsername,
-    ) -> Result<Self::Channel, ProviderError> {
-        Ok(username.as_str().to_owned())
+    ) -> impl Future<Output = Result<Self::Channel, ProviderError>> + Send {
+        std::future::ready(Ok(username.as_str().to_owned()))
     }
 
-    async fn fetch_public_posts(
+    fn fetch_public_posts(
         &self,
         channel: &Self::Channel,
         _before_message_id: Option<i64>,
         _limit: usize,
-    ) -> Result<ProviderPage, ProviderError> {
-        if channel == "waiting_channel" {
+    ) -> impl Future<Output = Result<ProviderPage, ProviderError>> + Send {
+        std::future::ready(if channel == "waiting_channel" {
             Err(ProviderError::FloodWait(Duration::from_mins(1)))
         } else {
             Ok(ProviderPage {
@@ -349,7 +350,7 @@ impl PublicChannelProvider for SelectiveProvider {
                 }],
                 next_before_message_id: None,
             })
-        }
+        })
     }
 }
 
@@ -489,19 +490,9 @@ impl PagedProvider {
     }
 }
 
-impl PublicChannelProvider for PagedProvider {
-    type Channel = String;
-
-    async fn resolve_public_channel(
+impl PagedProvider {
+    fn next_page(
         &self,
-        username: &PublicChannelUsername,
-    ) -> Result<Self::Channel, ProviderError> {
-        Ok(username.as_str().to_owned())
-    }
-
-    async fn fetch_public_posts(
-        &self,
-        _channel: &Self::Channel,
         before_message_id: Option<i64>,
         limit: usize,
     ) -> Result<ProviderPage, ProviderError> {
@@ -529,6 +520,26 @@ impl PublicChannelProvider for PagedProvider {
     }
 }
 
+impl PublicChannelProvider for PagedProvider {
+    type Channel = String;
+
+    fn resolve_public_channel(
+        &self,
+        username: &PublicChannelUsername,
+    ) -> impl Future<Output = Result<Self::Channel, ProviderError>> + Send {
+        std::future::ready(Ok(username.as_str().to_owned()))
+    }
+
+    fn fetch_public_posts(
+        &self,
+        _channel: &Self::Channel,
+        before_message_id: Option<i64>,
+        limit: usize,
+    ) -> impl Future<Output = Result<ProviderPage, ProviderError>> + Send {
+        std::future::ready(self.next_page(before_message_id, limit))
+    }
+}
+
 /// The instant message `message_id` was published, a minute after the previous one.
 fn post_time(message_id: i64) -> String {
     let base: jiff::Timestamp = FIRST_POST_AT.parse().unwrap_or(jiff::Timestamp::UNIX_EPOCH);
@@ -544,8 +555,7 @@ impl LogCapture {
     fn text(&self) -> String {
         self.0
             .lock()
-            .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
-            .unwrap_or_default()
+            .map_or_default(|bytes| String::from_utf8_lossy(&bytes).into_owned())
     }
 }
 
