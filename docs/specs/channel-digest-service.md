@@ -1,0 +1,213 @@
+# Channel digest service
+
+How the service reads public Telegram channels, turns their posts into a source manifest for one digest, and links the recap that Knowledge writes. [INTERFACES.md](../INTERFACES.md) lists the HTTP routes, durables and operation reports in full.
+
+## Processes
+
+| Role | Listener | Operator port | Holds |
+|---|---|---|---|
+| API | `127.0.0.1:8098` | 9469 | the Knowledge result-reader secret; no provider credential and no session access |
+| Worker | none | 9470 | the Telegram session, the bus connection, the timers |
+
+- On a termination signal readiness fails at once. Both processes then drain and join their tasks within `RATATOSKR__LIMITS__SHUTDOWN_TIMEOUT_MS` (default 120000).
+- Work that a restart interrupts continues from its stored checkpoint and has no double effect.
+
+Tests: `services/api/tests/boot.rs`, `services/worker/tests/boot.rs`.
+
+## Configuration
+
+Settings come from environment variables with the prefix `RATATOSKR__`. The key set is closed for each role. An unknown key, a key of the other role or an invalid value stops the start with an error that names the key and the reason, and never the value.
+
+| Key after `RATATOSKR__` | Default | Allowed |
+|---|---|---|
+| `LIMITS__REQUEST_BYTES` | 262144 | 1 to 1048576 |
+| `LIMITS__PAGE_SIZE` | 100 | 1 to 100 |
+| `LIMITS__SOURCE_COUNT` | 100 | 1 to 100 |
+| `LIMITS__RUN_DEADLINE_SECONDS` | 1800 | 60 to 86400 |
+| `LIMITS__SHUTDOWN_TIMEOUT_MS` | 120000 | 1 to 130000 |
+| `TELEMETRY__LOG_FORMAT` | `json` | `json` or `pretty` |
+| `TELEMETRY__LOG_FILTER` | `info,hyper=warn,h2=warn,sqlx=warn` | a valid `EnvFilter` string |
+| `RETENTION__BODY_DAYS` (worker) | 30 | 8 to 3650 |
+| `RETENTION__SWEEP_INTERVAL_SECONDS` (worker) | 3600 | 60 to 86400 |
+| `SCHEDULE__OWNER_USER_ID` (worker) | none | a user UUID |
+| `SCHEDULE__CRON` (worker) | `0 6 * * *` | five fields, UTC; needs the owner |
+| `SCHEDULE__ENABLED` (worker) | `true` | `true` or `false`; needs the owner |
+| `SCHEDULE__OUTPUT_LANGUAGE` (worker) | `ru` | `ru` or `en`; needs the owner |
+| `BUS__NKEY_SEED_PATH` (worker) | none | absolute path |
+
+- Both roles need `DATABASE__URL` and `AUTH__SERVICE_SECRET`. The API also needs `KNOWLEDGE__BASE_URL`, `KNOWLEDGE__RESULT_READER_SERVICE_SECRET`, `KNOWLEDGE__CONNECT_TIMEOUT_MS` (1 to 10000), `KNOWLEDGE__REQUEST_TIMEOUT_MS` (1 to 30000, not below the connect timeout) and `KNOWLEDGE__MAX_RESPONSE_BYTES` (1 to 65536). The worker also needs `PROVIDER__API_ID`, `PROVIDER__API_HASH`, `PROVIDER__SESSION_FILE`, `PROVIDER__SESSION_KEY_FILE` and `BUS__ENDPOINT`.
+- `API__LISTEN_ADDRESS`, `OPERATOR__LISTEN_ADDRESS` and `KNOWLEDGE__BASE_URL` accept only loopback addresses.
+- `LIMITS__CHANNEL_COUNT` (1 to 20), `LIMITS__SOURCE_BYTES` (1 to 16384) and `LIMITS__RETRY_ATTEMPTS` (1 to 10) are accepted and have no effect yet. The code uses the fixed limits of this document.
+- The database pool has 8 connections and an acquire timeout of 5 seconds.
+- `deploy/systemd/api.conf.example` and `deploy/systemd/worker.conf.example` load through the loader of their role and bind only ports of the deployment-target table. Both use the role `ratatoskr_channel_digests` on the database `ratatoskr`, port 5432, which `deploy/postgres/role.sql` creates.
+
+Tests: `tests/config.rs`, `tests/deployment_profile.rs`.
+
+## Telegram access
+
+- Only the worker reads the session. The ciphertext and its key are separate files, and each must be a regular file that only its owner can read.
+- With an absent, damaged, unauthentic or too open file the worker does not start. With a session that Telegram refuses at the connection it stays unready. Neither case calls the provider for a channel or logs a byte or a path.
+- A locator must be a public username: 5 to 32 lowercase letters, digits or underscores, starting with a letter. An invite link, a message link or a numeric id is refused as an invalid channel before any provider call. A user, a group or a community behind a username is refused too.
+- The provider interface can resolve a public channel and read its posts. It has no function for a private channel, a group, a dialog or an invite, and none to join or leave.
+
+Tests: `services/worker/tests/session.rs`, `tests/provider_policy.rs`.
+
+## Subscriptions
+
+- A subscription belongs to one owner and one username, stored in lowercase. An owner has at most 20 active subscriptions.
+- A repeated enable or disable gives the same single subscription and keeps its first activation time. Disabling keeps the past runs and their evidence.
+- For another owner a subscription looks the same as an absent one.
+
+Tests: `tests/subscriptions.rs`, `tests/schema.rs`.
+
+## Commands
+
+- The worker accepts only typed contract envelopes from Platform. The change, the inbox row and the operation report are committed together. A redelivery with the same message id or idempotency key has no second effect.
+- The twenty-first active subscription fails: the inbox row is `failed`, one `failed` report with `channel_digest.subscription_limit_reached` is queued, and the message is acknowledged.
+- An invalid run or subscription command can be reported when its envelope tenant is a user, its payload names an operation, and its payload owner is that tenant. Then the inbox row is `failed`, one `failed` report with `channel_digest.command_invalid`, not retryable, is queued, and the message is acknowledged.
+- A command that cannot be attributed, or that has a foreign producer, is terminated without a report.
+
+Tests: `tests/intake.rs`, `tests/worker_messages.rs`.
+
+## Runs
+
+| State | Meaning |
+|---|---|
+| `accepted` | the command is stored; nothing is read yet |
+| `acquiring` | posts are read |
+| `waiting_recap` | the manifest is stored and Knowledge has the request |
+| `completed`, `partial`, `failed` | terminal; never left again |
+
+- **On demand:** the run uses the window of the command, which Platform sets to the 24 hours that end at acceptance. The contract refuses a window of more than seven days.
+- **Scheduled:** one occurrence creates one run for each owner with an active subscription. The window goes from the previous occurrence to the current one, covers at most seven days and never starts before the owner's first activation. All these runs carry the operation id of the occurrence and the language of `RATATOSKR__SCHEDULE__OUTPUT_LANGUAGE`, and commit together with its inbox row.
+- The same owner, trigger, key and window always give the same run. A redelivered occurrence creates no run.
+- Every run carries the operation id it was accepted under. The executor picks pending runs from the run table alone, so scheduled and on-demand runs execute in the same way.
+- An occurrence takes its operation from the envelope correlation id and its owner from the envelope tenant. It is terminated when one is missing.
+
+Tests: `tests/runs.rs`, `tests/schedule.rs`, `tests/executor.rs`.
+
+### Deadline
+
+Every 30 seconds the worker fails each run in `accepted`, `acquiring` or `waiting_recap` whose last update is older than `RATATOSKR__LIMITS__RUN_DEADLINE_SECONDS`. This works also while the provider or the bus is down. The run gets the class `deadline_exceeded`. An on-demand run queues exactly one `failed` report with `channel_digest.run_deadline_exceeded`, retryable, in the same transaction. A later fact from Knowledge changes nothing and queues no report.
+
+Tests: `tests/run_deadline.rs`.
+
+### Schedule registration
+
+At start the worker queues one registration for the configured owner, cron and enablement. An unchanged configuration queues nothing. Without an owner nothing is registered. The service never sends a Telegram delivery event.
+
+Tests: `tests/registration.rs`.
+
+## Reading posts
+
+- A walk reads at most 20 pages of 100 posts per channel, newest first. Each provider call has 15 seconds.
+- The window includes its start and excludes its end. The walk ends after the page that holds a post from before the start. That page is stored in full, and the checkpoint is `completed`.
+- The checkpoint is stored after every page, so a restart continues there.
+- A flood wait of Telegram is stored, up to one hour. The run stays open and is not read again before the wait ends, also after a restart.
+- A post without text or over 16384 bytes is not stored.
+- The same text of a post is stored once. Changed text adds a revision with its own SHA-256, and revisions never change. The link is `https://t.me/<username>/<message id>`.
+
+A run is marked `acquisition_incomplete` when one of these is true:
+
+- a subscribed channel was unavailable;
+- a walk stopped at a provider error after it already had pages;
+- a walk reached the page limit while every page still reached into the window (checkpoint `page_limit`);
+- the window held more posts than the digest takes.
+
+An unavailable channel is never reported as empty, and it never erases what the other channels gave.
+
+Tests: `tests/acquisition.rs`, `tests/revisions.rs`, `tests/incomplete_acquisition.rs`.
+
+## Deleted posts
+
+- A stored post is withdrawn when the provider marks it deleted, or when a page proves it gone. A page proves the message ids from its own lowest id up to the lowest id of the page before it. The first page has no upper limit. A short last page also proves everything below it.
+- A walk that stops at the page limit or at an error proves only the pages it read. A post without text counts as present.
+- Withdrawing sets `deleted_at` and `minimized_at` and removes the `body` on every revision of the post. Later digests never select it.
+- Every manifest that holds the post loses its whole text, whatever the state of its run, and keeps its digest, counts and links. Other manifests stay intact.
+- A recap that Knowledge already stored is not withdrawn.
+
+Tests: `tests/deleted_posts.rs`, `tests/manifest_sources.rs`.
+
+## Manifest
+
+- A digest takes the newest posts of the window by publication time, at most `RATATOSKR__LIMITS__SOURCE_COUNT`, each with its latest text. The manifest lists them in ascending order. When there were more, a WARN gives the selected count and the count seen, without content. Exactly the limit is still complete.
+- The manifest is the canonical text of the contract type `ChannelDigestManifest`, with the exact window, counts, digests and links, for at most 100 posts of 20 channels. The same posts in another order give the same bytes and SHA-256.
+- One transaction stores the manifest, the channel and message ids it holds, the change to `waiting_recap` and exactly one recap request without post text. After a restart the same request goes out again, and there is no second manifest.
+- Without a selected post there is no manifest and no request. When everything was read, the run is `completed` with the stage `no_sources`. When something was not read, it is `failed` with `provider_unavailable`.
+- When the selection cannot form a valid manifest, the run is `failed` with `manifest_invalid`.
+
+Tests: `tests/manifest.rs`, `tests/manifest_sources.rs`, `tests/executor.rs`.
+
+## Result from Knowledge
+
+- A completion settles a run only when it waits for a recap, the owner, run, manifest digest and source count equal the stored ones, and the channel count is not above the stored one. A failure must match the owner, run and manifest digest. A foreign or mismatching fact is refused, the run stays as it is, and no result is visible. A repeated fact changes nothing, and a known result id with other values is refused.
+- The outcome is `completed` when Knowledge omitted nothing and the acquisition was complete. Otherwise it is `partial`.
+- The service stores the analysis id, the SHA-256 of the result and the citation count. It never stores recap text.
+
+Tests: `tests/recap_exchange.rs`, `tests/recap_results.rs`.
+
+## Operation reports
+
+Each on-demand operation ends with one valid terminal `OperationReported`, queued in the transaction of the state change. A scheduled run reports nothing. The occurrence itself reports `succeeded`.
+
+| When | Status | Stage, code or warning |
+|---|---|---|
+| run accepted | `queued` | stage `awaiting_acquisition` |
+| reading starts | `running`, once | stage `acquiring` |
+| nothing to digest, all read | `succeeded` | stage `no_sources` |
+| recap complete | `succeeded` | one `channel_digest.result` reference |
+| recap partial | `partially_succeeded` | the result reference, and `channel_digest.context_omitted` when Knowledge omitted sources, `channel_digest.acquisition_incomplete` when the run is marked so |
+| no channel could be read, or no post after an incomplete read | `failed` | `channel_digest.provider_unavailable`, retryable |
+| the manifest is not valid | `failed` | `channel_digest.manifest_invalid`, not retryable |
+| Knowledge failed | `failed` | `channel_digest.recap.<class>`, retryable for `provider_unavailable`, `provider_timeout` and `manifest_unavailable` |
+
+Tests: `tests/operation_reports.rs`, `tests/incomplete_acquisition.rs`.
+
+## Bus
+
+- Messages are contract `CommandEnvelope` and `EventEnvelope` values with the operation as correlation and the owner as tenant. A schedule registration has its own command as correlation. `Nats-Msg-Id` is the id of the outbox row, so a repeated publication is identical.
+- The worker connects with the seed named by `RATATOSKR__BUS__NKEY_SEED_PATH` when it is set. Its inbox prefix is `_INBOX_channel_digests`, and `deploy/nats/identity.conf` lets this identity subscribe to exactly `_INBOX_channel_digests.>`.
+- It uses five durable pull consumers, one of them for schedule occurrences. It checks them and never creates them. The worker is unready while one is absent or different.
+- A row that the broker does not acknowledge waits with a growing delay of up to 300 seconds and does not hold back the others.
+
+Tests: `services/worker/tests/authorized_bus.rs`, `services/worker/tests/boot.rs`.
+
+## API reads
+
+- `GET /ready` needs only the bearer secret: `200` while the database answers, `503` otherwise, `401` without the secret. Every `/v1` route needs the secret and an owner header, and gives `401` without one of them.
+- A foreign and a missing item give the same `404`. Every answer carries `Cache-Control: no-store`. No answer holds a provider credential, a raw error or unrelated post text.
+- Subscriptions and results use the contract view types. Result lists show only the caller's results, newest first, without recap text.
+- A list accepts a `page_size` from 1 to 100 and returns at most `RATATOSKR__LIMITS__PAGE_SIZE` items. Zero, more than 100 or a non-number gives `400`.
+
+**Manifest.** The answer is the stored text, byte for byte. The caller must give the owner, the run id and the digest.
+
+| Claims | Text | Answer |
+|---|---|---|
+| all match | stored | `200` |
+| all match | removed by retention or withdrawal | `410`, empty body |
+| one does not match, or no such manifest | any | `404`, empty body |
+
+**Result.** The local row is read first, so a foreign or missing result never reaches Knowledge.
+
+- A failed result gives only the result id, run id, outcome and safe failure class, without a call to Knowledge.
+- A completed or partial result is returned with the recap only when the analysis id and the SHA-256 from Knowledge equal the stored ones.
+- When Knowledge is unreachable or answers a 5xx, the answer is `503`. When its answer is refused, malformed, larger than the configured limit (at most 65536 bytes), foreign or has another digest, the answer is `502`. Neither holds recap text, upstream detail or a secret. There is no automatic retry.
+
+Tests: `services/api/tests/api.rs`, `services/api/tests/views.rs`, `tests/result_projection.rs`.
+
+## Retention and privacy
+
+- Post text exists only in this service's database and in manifest answers. Outbox messages, logs and metrics never hold a post body, a channel name, a token or a session byte. The session never enters PostgreSQL, an event or a fixture.
+- A sweep runs every `RATATOSKR__RETENTION__SWEEP_INTERVAL_SECONDS`, also while the provider or the bus is down. It handles at most 5000 bodies and 5000 manifests per pass.
+- It removes each body published more than `RATATOSKR__RETENTION__BODY_DAYS` ago and keeps `content_sha256`, the origin and `published_at`.
+- It removes the text of a manifest when its run is terminal and its window starts before the same cutoff. The digest, counts, owner, run, result link and creation time stay, and `minimized_at` is set. A manifest whose run still waits for its recap keeps its text.
+- The sweep logs only counts. `channel_digests_bodies_minimized_total` and `channel_digests_manifests_minimized_total` count them on `/metrics` of the worker's operator port.
+- Both processes write logs to stdout. A session that cannot connect gives a line with the class `provider_unavailable`.
+
+Tests: `tests/privacy.rs`, `tests/retention_worker.rs`, `tests/manifest_retention.rs`.
+
+## Schema
+
+The one current schema `channel_digests` holds the provider status, channels, subscriptions, post revisions, runs, manifests with their sources, results, inbox, outbox and leases. A terminal run never changes its state.
+
+Tests: `tests/schema.rs`.

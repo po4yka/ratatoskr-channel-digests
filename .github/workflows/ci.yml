@@ -51,7 +51,6 @@ jobs:
         with:
           persist-credentials: false
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - run: npm install --global @fission-ai/openspec@1.10.0 # zizmor: ignore[adhoc-packages]
       - name: Start disposable JetStream
         run: |
           docker run -d --name channel-digest-ci-nats \
@@ -88,6 +87,4 @@ jobs:
             echo "::error::privacy audit grep failed to run"
             exit 1
           fi
-      - run: openspec validate --all --strict
-      - run: openspec validate --archived
       - run: git diff --check
