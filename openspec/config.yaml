@@ -10,7 +10,7 @@ context: |
   interaction and notification policy.
 
   Stack: Rust/Tokio, SQLx/PostgreSQL, NATS JetStream, separate loopback API and worker processes,
-  narrow MTProto adapter, tracing/OpenTelemetry, deterministic fake-provider fixtures.
+  narrow MTProto adapter, tracing, deterministic fake-provider fixtures.
 
   Development status is binding: one version only, no database migrations, and the product is
   Ratatoskr. Cross-repository behavior belongs in the ratatoskr-workspace OpenSpec store. Repository

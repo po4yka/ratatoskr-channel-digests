@@ -1,6 +1,6 @@
 # Development
 
-The repository uses Rust 1.97, one current PostgreSQL schema, synthetic MTProto/provider fixtures,
+The repository uses Rust 1.97.0, one current PostgreSQL schema, synthetic MTProto/provider fixtures,
 and no migration tooling. On the shared development Mac, every compiler-backed command below runs
 through `build-gate --`; CI runs the equivalent Cargo command directly.
 
@@ -19,7 +19,21 @@ cargo build --workspace --release --locked --jobs 2
 
 It then enforces the 850-line Rust source ceiling and a content/credential-to-outbox audit, and runs `openspec validate --all --strict`, `openspec validate --archived` and `git diff --check`. Locally, prefix each compiler-backed command with `build-gate --`.
 
-Start disposable PostgreSQL 17 and NATS JetStream fixtures before the gate. No test needs a Telegram
+## Test services
+
+Start disposable PostgreSQL 17 and NATS JetStream fixtures before the gate, on the ports and with the
+images that `ci.yml` uses:
+
+```sh
+docker run -d --name channel-digest-postgres \
+  -e POSTGRES_USER=channel_digest -e POSTGRES_PASSWORD=channel_digest -e POSTGRES_DB=channel_digest \
+  -p 127.0.0.1:15435:5432 \
+  postgres:17@sha256:97fb53376be3e4fb1a8a61421daa69dcc3bf2fa39bda3259f5245f9a455af1a9
+docker run -d --name channel-digest-nats -p 127.0.0.1:14224:4222 \
+  nats@sha256:558394a23dd3c36f2d3a64b51865fd09908010e80a542cea5e75c2af543ed62a -js
+```
+
+Many database tests have no built-in default, so set both variables. No test needs a Telegram
 credential, network session, private channel, real user/chat identifier, or source body.
 
 ## Authorized-broker test
