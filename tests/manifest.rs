@@ -275,6 +275,7 @@ impl PublicChannelProvider for SeededChannels {
                 body: body.to_owned(),
                 published_at: published_at.to_owned(),
                 deleted: false,
+                truncated: false,
             }],
             next_before_message_id: None,
         }))

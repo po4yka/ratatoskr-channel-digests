@@ -365,6 +365,7 @@ async fn manifest_limit_fails_the_run_instead_of_retrying_forever() -> TestResul
             body: oversized,
             published_at: POST_AT.to_owned(),
             deleted: false,
+            truncated: false,
         }]),
     );
 
@@ -634,6 +635,7 @@ async fn execute_with_posts(database: &Database, count: i64) -> TestResult {
             body: format!("synthetic report post {index}"),
             published_at: POST_AT.to_owned(),
             deleted: false,
+            truncated: false,
         })
         .collect();
     let executor = RunExecutor::new(database.pool().clone(), PageProvider::new(posts));

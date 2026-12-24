@@ -335,6 +335,7 @@ fn dated_page<const N: usize>(
                 body: body.to_owned(),
                 published_at: published_at.to_owned(),
                 deleted: false,
+                truncated: false,
             })
             .collect(),
         next_before_message_id: next,
@@ -350,6 +351,7 @@ fn page<const N: usize>(items: [(i64, &'static str); N], next: Option<i64>) -> P
                 body: body.to_owned(),
                 published_at: "2026-08-21T10:00:00Z".to_owned(),
                 deleted: false,
+                truncated: false,
             })
             .collect(),
         next_before_message_id: next,

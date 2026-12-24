@@ -199,6 +199,15 @@ impl<P: PublicChannelProvider + Sync> PublicChannelProvider for SessionWatch<P> 
                 .await,
         )
     }
+
+    async fn fetch_whole_text(
+        &self,
+        channel: &Self::Channel,
+        message_id: i64,
+    ) -> Result<Option<String>, ProviderError> {
+        self.admit()?;
+        self.observe(self.provider.fetch_whole_text(channel, message_id).await)
+    }
 }
 
 /// Waits before the next attempt, or until the drain starts.

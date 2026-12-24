@@ -7,12 +7,14 @@ use std::time::Duration;
 
 use grammers_client::peer::Peer;
 use grammers_client::sender::SenderPool;
+use grammers_client::tl;
 use grammers_mtsender::InvocationError;
 use grammers_session::SessionData;
 use grammers_session::storages::MemorySession;
 use grammers_session::types::{DcOption, PeerInfo, UpdatesState};
 
 use crate::SessionMaterial;
+use crate::rich_text::{self, PlainText};
 
 /// Canonical public username admitted before any provider call.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -81,6 +83,16 @@ pub trait PublicChannelProvider {
         before_message_id: Option<i64>,
         limit: usize,
     ) -> impl Future<Output = Result<ProviderPage, ProviderError>> + Send;
+
+    /// Fetches the whole text of a post that a page gave truncated, or nothing when the provider
+    /// has no more of it.
+    fn fetch_whole_text(
+        &self,
+        _channel: &Self::Channel,
+        _message_id: i64,
+    ) -> impl Future<Output = Result<Option<String>, ProviderError>> + Send {
+        std::future::ready(Ok(None))
+    }
 }
 
 impl<P> PublicChannelProvider for &P
@@ -106,6 +118,14 @@ where
             .fetch_public_posts(channel, before_message_id, limit)
             .await
     }
+
+    async fn fetch_whole_text(
+        &self,
+        channel: &Self::Channel,
+        message_id: i64,
+    ) -> Result<Option<String>, ProviderError> {
+        (*self).fetch_whole_text(channel, message_id).await
+    }
 }
 
 /// One normalized provider post observation.
@@ -119,6 +139,8 @@ pub struct ProviderPost {
     pub published_at: String,
     /// Whether this observation is an explicit deletion marker.
     pub deleted: bool,
+    /// Whether text of the post is missing from `body`.
+    pub truncated: bool,
 }
 
 /// One bounded provider page and its exclusive continuation cursor.
@@ -258,11 +280,13 @@ impl PublicChannelProvider for MtProtoPublicChannelProvider {
             .limit(limit.min(100));
         let mut posts = Vec::new();
         while let Some(message) = iterator.next().await.map_err(classify_invocation_error)? {
+            let PlainText { text, truncated } = message_text(&message);
             posts.push(ProviderPost {
                 message_id: i64::from(message.id()),
-                body: message.text().to_owned(),
+                body: text,
                 published_at: publication_timestamp(message.date()),
                 deleted: false,
+                truncated,
             });
         }
         let next_before_message_id = (posts.len() == limit)
@@ -273,6 +297,50 @@ impl PublicChannelProvider for MtProtoPublicChannelProvider {
             next_before_message_id,
         })
     }
+
+    async fn fetch_whole_text(
+        &self,
+        channel: &Self::Channel,
+        message_id: i64,
+    ) -> Result<Option<String>, ProviderError> {
+        let id = i32::try_from(message_id).map_err(|_| ProviderError::InvalidChannel)?;
+        let answer = self
+            .client
+            .invoke(&tl::functions::messages::GetRichMessage {
+                peer: channel.peer_ref.into(),
+                id,
+            })
+            .await
+            .map_err(classify_invocation_error)?;
+        Ok(whole_text(answer, id))
+    }
+}
+
+/// The text of a message, which a rich message keeps in its blocks.
+fn message_text(message: &grammers_client::message::Message) -> PlainText {
+    message.rich_message().map_or_else(
+        || PlainText {
+            text: message.text().to_owned(),
+            truncated: false,
+        },
+        rich_text::plain_text,
+    )
+}
+
+/// The text of the rich message `id` in `answer`, when the answer holds all of it.
+fn whole_text(answer: tl::enums::messages::Messages, id: i32) -> Option<String> {
+    let messages = match answer {
+        tl::enums::messages::Messages::Messages(answer) => answer.messages,
+        tl::enums::messages::Messages::Slice(answer) => answer.messages,
+        tl::enums::messages::Messages::ChannelMessages(answer) => answer.messages,
+        tl::enums::messages::Messages::NotModified(_) => return None,
+    };
+    let rich = messages.into_iter().find_map(|message| match message {
+        tl::enums::Message::Message(message) if message.id == id => message.rich_message,
+        _ => None,
+    })?;
+    let PlainText { text, truncated } = rich_text::plain_text(&rich);
+    (!truncated).then_some(text)
 }
 
 fn classify_invocation_error(error: InvocationError) -> ProviderError {

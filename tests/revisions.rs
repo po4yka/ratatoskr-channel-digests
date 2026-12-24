@@ -106,6 +106,7 @@ async fn a_withdrawn_revision_is_never_selected_for_a_manifest()
             body: "a live post".to_owned(),
             published_at: "2026-08-28T13:00:00Z".to_owned(),
             deleted: false,
+            truncated: false,
         }],
         next_before_message_id: Some(100),
     })])));
