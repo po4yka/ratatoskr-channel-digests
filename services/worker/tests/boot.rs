@@ -54,6 +54,10 @@ fn worker_liveness_is_separate_from_dependency_readiness_and_drains()
             .to_ascii_lowercase()
             .contains("cache-control: no-store")
     );
+    // The synthetic session is no session of Telegram, so only a new one helps. The bus is down for
+    // another reason, and each has its own line.
+    let named = wait_body(operator_address, "provider: reauth_required\n", &mut child)?;
+    assert!(named.contains("bus: disconnected\n"), "{named}");
     stop(&mut child)?;
     let _ignored = std::fs::remove_dir_all(fixture);
     Ok(())
@@ -96,14 +100,23 @@ fn the_worker_logs_a_warning_from_library_code() -> Result<(), Box<dyn std::erro
         .spawn()?;
     let lines = capture_stdout(&mut child)?;
     let mut seen = Vec::new();
-    let warning = await_event(&lines, &mut seen, |event| {
-        event.pointer("/fields/class") == Some(&serde_json::json!("provider_unavailable"))
-    });
+    let refused = |event: &serde_json::Value| {
+        event.pointer("/fields/class") == Some(&serde_json::json!("provider_reauth_required"))
+    };
+    let warning = await_event(&lines, &mut seen, refused);
+    std::thread::sleep(Duration::from_millis(2_500));
     stop(&mut child)?;
+    seen.extend(lines.iter());
     let _ignored = std::fs::remove_dir_all(fixture);
 
     let warning = warning?;
-    assert_eq!(warning.get("level"), Some(&serde_json::json!("WARN")));
+    assert_eq!(warning.get("level"), Some(&serde_json::json!("ERROR")));
+    let refusals = seen
+        .iter()
+        .filter_map(|line| serde_json::from_str(line).ok())
+        .filter(refused)
+        .count();
+    assert_eq!(refusals, 1, "a refused session is not tried again");
     let output = seen.join("\n");
     for secret in [
         "synthetic-unreachable-provider-session",
@@ -386,6 +399,25 @@ fn wait_status(
         }
         if Instant::now() >= deadline {
             return Err(format!("{path} did not reach {expected}").into());
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// Waits for a body of `/ready` that holds `wanted`.
+fn wait_body(
+    address: SocketAddr,
+    wanted: &str,
+    child: &mut Child,
+) -> Result<String, Box<dyn std::error::Error>> {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let response = wait_status(address, "/ready", 503, child)?;
+        if response.contains(wanted) {
+            return Ok(response);
+        }
+        if Instant::now() >= deadline {
+            return Err(format!("/ready never named {wanted:?}: {response}").into());
         }
         std::thread::sleep(Duration::from_millis(20));
     }

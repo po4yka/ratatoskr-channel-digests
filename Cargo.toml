@@ -32,6 +32,7 @@ ratatoskr-channel-digest-contracts = { git = "https://github.com/po4yka/ratatosk
 ratatoskr-error-contracts = { git = "https://github.com/po4yka/ratatoskr-contracts.git", rev = "3f09d3dba65ec74a8ed434bce2c76ffdbeb46c34" }
 ratatoskr-event-envelope = { git = "https://github.com/po4yka/ratatoskr-contracts.git", rev = "3f09d3dba65ec74a8ed434bce2c76ffdbeb46c34" }
 ratatoskr-identifiers = { git = "https://github.com/po4yka/ratatoskr-contracts.git", rev = "3f09d3dba65ec74a8ed434bce2c76ffdbeb46c34" }
+ratatoskr-notification-contracts = { git = "https://github.com/po4yka/ratatoskr-contracts.git", rev = "3f09d3dba65ec74a8ed434bce2c76ffdbeb46c34" }
 ratatoskr-operation-contracts = { git = "https://github.com/po4yka/ratatoskr-contracts.git", rev = "3f09d3dba65ec74a8ed434bce2c76ffdbeb46c34" }
 # No TLS feature, on purpose: the only HTTP client talks plain HTTP to a loopback service, and
 # `src/config.rs` refuses any other address. A future non-loopback client must add TLS with
@@ -62,6 +63,7 @@ ratatoskr-channel-digest-contracts.workspace = true
 ratatoskr-error-contracts.workspace = true
 ratatoskr-event-envelope.workspace = true
 ratatoskr-identifiers.workspace = true
+ratatoskr-notification-contracts.workspace = true
 ratatoskr-operation-contracts.workspace = true
 reqwest.workspace = true
 serde.workspace = true

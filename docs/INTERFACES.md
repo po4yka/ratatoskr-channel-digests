@@ -98,6 +98,9 @@ the durable outbox identity:
   operation;
 - `evt.platform.operation.reported.v1`, an `EventEnvelope` carrying an `OperationReported` with
   correlation `operation:<uuid>` and tenant `user:<owner>`;
+- `evt.platform.notification.raised.v1`, an `EventEnvelope` carrying a `NotificationRaised` of the
+  class `operation_failed` with aggregate `notification:<uuid>`, correlation `event:<event id>` and
+  tenant `user:<owner>`, raised once when Telegram refuses the session;
 - `cmd.platform.schedule.registration_requested.v1`, the one command that registers this service's
   `daily-digest` schedule with Platform. Its producer equals `payload.service_name`.
 
@@ -150,6 +153,7 @@ an occurrence missing either is terminated.
 
 Both roles expose `GET /live` and `GET /ready`. Worker readiness requires both exact JetStream
 topology and an authorized provider session; the API requires its database and listener. A drain
-turns readiness off before work is joined. The worker operator plane also serves `GET /metrics` in the
+turns readiness off before work is joined. A `503` names each reason as a line
+`<component>: <reason>`; the component is `bus`, `provider` or `process`. The worker operator plane also serves `GET /metrics` in the
 Prometheus text format with two counters, `channel_digests_bodies_minimized_total` and
 `channel_digests_manifests_minimized_total`.

@@ -84,6 +84,7 @@ fn contract_publish_allow() -> Vec<String> {
     let mut allow = vec![
         "cmd.knowledge.channel_digest_recap.requested.v1".to_owned(),
         "evt.platform.operation.reported.v1".to_owned(),
+        "evt.platform.notification.raised.v1".to_owned(),
         "cmd.platform.schedule.registration_requested.v1".to_owned(),
     ];
     for (stream, durable, _) in DURABLES {
@@ -177,7 +178,7 @@ async fn channel_digests_identity_gets_exactly_its_grants_on_an_authorized_broke
         .await
         .map_err(|error| format!("the acknowledgement must be granted: {error}"))?;
 
-    // The three subjects the outbox publishes, through the worker's own wrapping and publish path.
+    // The four subjects the outbox publishes, through the worker's own wrapping and publish path.
     for row in outbox_rows()? {
         let message = wrap_outbox_row(&row)?;
         publish_message(&context, &message)
@@ -369,6 +370,17 @@ fn outbox_rows() -> Result<Vec<OutboxRow>, Box<dyn std::error::Error>> {
             "platform.operation.reported.v1",
             Some(operation),
             json!({"operation_id": operation, "status": "succeeded", "stage": "applied"}),
+        ),
+        row(
+            "platform.notification.raised.v1",
+            None,
+            json!({
+                "notification_id": Uuid::now_v7(),
+                "class_registry_version": 1,
+                "class": "operation_failed",
+                "recipient": format!("user:{owner}"),
+                "title": "Synthetic notification"
+            }),
         ),
         row(
             "platform.schedule.registration_requested.v1",
