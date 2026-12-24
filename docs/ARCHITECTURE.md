@@ -15,6 +15,7 @@ Both processes load configuration through `Config::load` (`src/config.rs`) with 
 - `session.rs` — the fail-closed encrypted MTProto session boundary; only constructed for the worker.
 - `provider.rs` — the narrow public-channel provider capability (`PublicChannelProvider`) and its grammers-backed implementation; accepts only canonical usernames.
 - `provider_supervision.rs`, `provider_status.rs` — keep the provider connection, stop calling Telegram when it refuses the session, store that answer, and queue one notification for each owner with an active subscription in the same transaction.
+- `rich_text.rs` — turns the blocks of a rich message into plain text and says when text is missing.
 - `subscriptions.rs` — owner-scoped subscription persistence backed by `channel_digests.set_subscription`.
 - `acquisition.rs`, `revisions.rs` — bounded, restart-safe channel paging and immutable content-digest revision persistence.
 - `runs.rs`, `executor.rs` — deterministic run/window state and the durable provider-to-manifest execution path, including lease-based restart safety.

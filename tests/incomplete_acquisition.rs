@@ -568,6 +568,7 @@ fn page(posts: &[(i64, &str)], next: Option<i64>) -> ProviderPage {
                 body: (*body).to_owned(),
                 published_at: POST_AT.to_owned(),
                 deleted: false,
+                truncated: false,
             })
             .collect(),
         next_before_message_id: next,
@@ -584,6 +585,7 @@ fn page_with_dates(posts: &[(i64, &str, &str)], next: Option<i64>) -> ProviderPa
                 body: (*body).to_owned(),
                 published_at: (*published_at).to_owned(),
                 deleted: false,
+                truncated: false,
             })
             .collect(),
         next_before_message_id: next,
@@ -604,6 +606,7 @@ fn numbered_page(ids: std::ops::RangeInclusive<i64>, next: Option<i64>) -> Provi
                     message_id % 60
                 ),
                 deleted: false,
+                truncated: false,
             })
             .collect(),
         next_before_message_id: next,

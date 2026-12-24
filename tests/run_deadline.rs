@@ -333,6 +333,7 @@ async fn execute_with_posts(database: &Database, count: i64) -> TestResult {
             body: format!("synthetic deadline post {index}"),
             published_at: POST_AT.to_owned(),
             deleted: false,
+            truncated: false,
         })
         .collect();
     let executor = RunExecutor::new(database.pool().clone(), PageProvider::new(posts));

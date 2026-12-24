@@ -54,6 +54,7 @@ async fn accepted_run_acquires_and_commits_one_recap_request()
                 body: "bounded synthetic post".to_owned(),
                 published_at: "2026-08-29T09:00:00Z".to_owned(),
                 deleted: false,
+                truncated: false,
             }],
             next_before_message_id: None,
         }))),
@@ -191,6 +192,7 @@ async fn scheduled_run_from_an_occurrence_executes_and_commits_a_manifest()
                 body: "scheduled synthetic post".to_owned(),
                 published_at: "2026-08-21T09:00:00Z".to_owned(),
                 deleted: false,
+                truncated: false,
             }],
             next_before_message_id: None,
         }))),
@@ -347,6 +349,7 @@ impl PublicChannelProvider for SelectiveProvider {
                     body: "next owner remains runnable".to_owned(),
                     published_at: "2026-08-29T09:00:00Z".to_owned(),
                     deleted: false,
+                    truncated: false,
                 }],
                 next_before_message_id: None,
             })
@@ -508,6 +511,7 @@ impl PagedProvider {
                 body: format!("synthetic post {message_id}"),
                 published_at: post_time(message_id),
                 deleted: false,
+                truncated: false,
             })
             .collect();
         let next_before_message_id = (posts.len() == limit)

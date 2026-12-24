@@ -1,5 +1,6 @@
 //! Bounded restart-safe public-channel acquisition.
 
+use std::borrow::Cow;
 use std::collections::HashSet;
 use std::time::Duration;
 
@@ -61,7 +62,23 @@ pub struct AcquisitionEngine<P> {
     retention: RetentionCounter,
 }
 
-type StoredCheckpoint = (Option<String>, Option<i64>, i64, i64, bool);
+type StoredCheckpoint = (Option<String>, Option<i64>, i64, i64, bool, bool);
+
+/// The longest text of one post that is stored, in bytes. The contract allows no more.
+const MAX_BODY_BYTES: usize = 16_384;
+
+/// How far the walk through one channel has come.
+#[derive(Debug, Clone, Copy, Default)]
+struct Walk {
+    /// Exclusive cursor of the next page, absent at the start and at the end.
+    before: Option<i64>,
+    pages: usize,
+    revisions: usize,
+    /// Whether a post of the window has text that could not be stored whole.
+    unread: bool,
+    /// Whether a whole text could not be fetched, so that this execution asks for no other one.
+    whole_text_failed: bool,
+}
 
 impl<P: PublicChannelProvider> AcquisitionEngine<P> {
     /// Creates a bounded acquisition engine.
@@ -91,99 +108,104 @@ impl<P: PublicChannelProvider> AcquisitionEngine<P> {
         &self,
         request: &AcquisitionRequest<'_>,
     ) -> Result<AcquisitionReport, AcquisitionError> {
-        let (mut before, mut pages, mut revisions) = self.resume(request).await?;
+        let mut walk = self.resume(request).await?;
         let username = PublicChannelUsername::parse(request.username)
             .map_err(|_| AcquisitionError::Unavailable)?;
-        let channel = self
-            .resolve(request, &username, before, pages, revisions)
-            .await?;
+        let channel = self.resolve(request, &username, &walk).await?;
         let (start, end) = parse_window(request)?;
         let mut seen = HashSet::new();
-        while pages < request.max_pages {
+        while walk.pages < request.max_pages {
             let fetched = tokio::time::timeout(
                 self.request_timeout,
                 self.provider
-                    .fetch_public_posts(&channel, before, request.page_size.min(100)),
+                    .fetch_public_posts(&channel, walk.before, request.page_size.min(100)),
             )
             .await;
             let page = match fetched {
                 Ok(Ok(page)) => page,
                 Ok(Err(ProviderError::FloodWait(wait))) => {
-                    self.checkpoint(request, before, pages, revisions, "flood_wait", Some(wait))
-                        .await?;
-                    return Err(AcquisitionError::Deferred);
+                    return self.defer(request, &walk, wait).await;
                 }
-                Ok(Err(_)) | Err(_) if pages > 0 => {
-                    self.checkpoint(
-                        request,
-                        before,
-                        pages,
-                        revisions,
-                        "provider_unavailable",
-                        None,
-                    )
-                    .await?;
-                    return Ok(AcquisitionReport {
-                        pages,
-                        revisions,
-                        partial: true,
-                    });
+                Ok(Err(_)) | Err(_) if walk.pages > 0 => {
+                    self.checkpoint(request, &walk, "provider_unavailable", None)
+                        .await?;
+                    return Ok(walk.report(true));
                 }
                 Ok(Err(_)) | Err(_) => return Err(AcquisitionError::Unavailable),
             };
-            pages += 1;
-            let (stored, reached_window_start) = self
-                .store_page(request, &username, (start, end), &page, &mut seen)
+            let resumable = walk;
+            let reached_window_start = match self
+                .store_page(
+                    request,
+                    (&channel, &username),
+                    (start, end),
+                    &page,
+                    &mut seen,
+                    &mut walk,
+                )
+                .await?
+            {
+                StoredPage::Whole {
+                    reached_window_start,
+                } => reached_window_start,
+                StoredPage::FloodWait(wait) => return self.defer(request, &resumable, wait).await,
+            };
+            walk.pages += 1;
+            self.withdraw_absent(request.channel_id, walk.before, &page)
                 .await?;
-            self.withdraw_absent(request.channel_id, before, &page)
-                .await?;
-            revisions += stored;
             // Pages arrive newest first and ids rise with time, so the first post older than the
             // window proves every later one older: the whole window has been read.
-            before = if reached_window_start {
+            walk.before = if reached_window_start {
                 None
             } else {
                 page.next_before_message_id
             };
-            self.checkpoint(request, before, pages, revisions, "page_committed", None)
+            self.checkpoint(request, &walk, "page_committed", None)
                 .await?;
-            if before.is_none() {
+            if walk.before.is_none() {
                 break;
             }
         }
-        let partial = before.is_some();
+        let stopped = walk.before.is_some();
         self.checkpoint(
             request,
-            before,
-            pages,
-            revisions,
-            if partial { "page_limit" } else { "completed" },
+            &walk,
+            if stopped { "page_limit" } else { "completed" },
             None,
         )
         .await?;
-        Ok(AcquisitionReport {
-            pages,
-            revisions,
-            partial,
-        })
+        Ok(walk.report(stopped || walk.unread))
+    }
+
+    /// Stores a flood wait, so that the run reads this page again after it.
+    async fn defer<T>(
+        &self,
+        request: &AcquisitionRequest<'_>,
+        walk: &Walk,
+        wait: Duration,
+    ) -> Result<T, AcquisitionError> {
+        self.checkpoint(request, walk, "flood_wait", Some(wait))
+            .await?;
+        Err(AcquisitionError::Deferred)
     }
 
     /// Stores the in-window posts of one page and says whether the page reached the window start.
     ///
     /// Pages arrive newest first, so a post published before the window start proves every later
-    /// one older. The page is still stored in full: its other posts may lie inside the window.
+    /// one older. The page is still stored in full: its other posts may lie inside the window. A
+    /// post of the window whose text cannot be stored whole is not stored, and `walk` says so.
     async fn store_page(
         &self,
         request: &AcquisitionRequest<'_>,
-        username: &PublicChannelUsername,
+        (channel, username): (&P::Channel, &PublicChannelUsername),
         (start, end): (jiff::Timestamp, jiff::Timestamp),
         page: &ProviderPage,
         seen: &mut HashSet<(i64, Vec<u8>)>,
-    ) -> Result<(usize, bool), AcquisitionError> {
-        let mut stored = 0;
+        walk: &mut Walk,
+    ) -> Result<StoredPage, AcquisitionError> {
         let mut reached_window_start = false;
         for post in &page.posts {
-            if post.deleted || post.body.is_empty() || post.body.len() > 16_384 {
+            if post.deleted || (post.body.is_empty() && !post.truncated) {
                 continue;
             }
             let published = post
@@ -197,7 +219,22 @@ impl<P: PublicChannelProvider> AcquisitionEngine<P> {
             if published >= end {
                 continue;
             }
-            let digest = Sha256::digest(post.body.as_bytes());
+            let body = if post.truncated {
+                match self.whole_text(channel, post.message_id, walk).await {
+                    Ok(text) => text,
+                    Err(wait) => return Ok(StoredPage::FloodWait(wait)),
+                }
+            } else {
+                Some(Cow::Borrowed(post.body.as_str()))
+            };
+            let Some(body) = body.filter(|body| body.len() <= MAX_BODY_BYTES) else {
+                walk.unread = true;
+                continue;
+            };
+            if body.is_empty() {
+                continue;
+            }
+            let digest = Sha256::digest(body.as_bytes());
             if seen.insert((post.message_id, digest.to_vec())) {
                 let canonical_link =
                     format!("https://t.me/{}/{}", username.as_str(), post.message_id);
@@ -205,17 +242,51 @@ impl<P: PublicChannelProvider> AcquisitionEngine<P> {
                     .append(&ObservedRevision {
                         channel_id: request.channel_id,
                         provider_message_id: post.message_id,
-                        body: &post.body,
+                        body: &body,
                         canonical_link: &canonical_link,
                         published_at: &post.published_at,
                         observed_at: request.window_end,
                     })
                     .await
                     .map_err(|_| AcquisitionError::Unavailable)?;
-                stored += 1;
+                walk.revisions += 1;
             }
         }
-        Ok((stored, reached_window_start))
+        Ok(StoredPage::Whole {
+            reached_window_start,
+        })
+    }
+
+    /// Fetches the whole text of a truncated post, or nothing when it cannot be had.
+    ///
+    /// The first failure ends the attempts of this execution, so that a provider that does not
+    /// answer costs one time limit and not one for each post.
+    ///
+    /// # Errors
+    ///
+    /// Returns the flood wait that Telegram asks for.
+    async fn whole_text(
+        &self,
+        channel: &P::Channel,
+        message_id: i64,
+        walk: &mut Walk,
+    ) -> Result<Option<Cow<'static, str>>, Duration> {
+        if walk.whole_text_failed {
+            return Ok(None);
+        }
+        let fetched = tokio::time::timeout(
+            self.request_timeout,
+            self.provider.fetch_whole_text(channel, message_id),
+        )
+        .await;
+        match fetched {
+            Ok(Ok(text)) => Ok(text.map(Cow::Owned)),
+            Ok(Err(ProviderError::FloodWait(wait))) => Err(wait),
+            Ok(Err(_)) | Err(_) => {
+                walk.whole_text_failed = true;
+                Ok(None)
+            }
+        }
     }
 
     /// Withdraws the stored posts this page proves are gone.
@@ -261,9 +332,7 @@ impl<P: PublicChannelProvider> AcquisitionEngine<P> {
         &self,
         request: &AcquisitionRequest<'_>,
         username: &PublicChannelUsername,
-        before: Option<i64>,
-        pages: usize,
-        revisions: usize,
+        walk: &Walk,
     ) -> Result<P::Channel, AcquisitionError> {
         let resolved = tokio::time::timeout(
             self.request_timeout,
@@ -272,25 +341,19 @@ impl<P: PublicChannelProvider> AcquisitionEngine<P> {
         .await;
         match resolved {
             Ok(Ok(channel)) => Ok(channel),
-            Ok(Err(ProviderError::FloodWait(wait))) => {
-                self.checkpoint(request, before, pages, revisions, "flood_wait", Some(wait))
-                    .await?;
-                Err(AcquisitionError::Deferred)
-            }
+            Ok(Err(ProviderError::FloodWait(wait))) => self.defer(request, walk, wait).await,
             Ok(Err(_)) | Err(_) => Err(AcquisitionError::Unavailable),
         }
     }
 
-    async fn resume(
-        &self,
-        request: &AcquisitionRequest<'_>,
-    ) -> Result<(Option<i64>, usize, usize), AcquisitionError> {
+    async fn resume(&self, request: &AcquisitionRequest<'_>) -> Result<Walk, AcquisitionError> {
         let checkpoint: Option<StoredCheckpoint> = sqlx::query_as(
             "select checkpoint->>'state',
                     (checkpoint->>'before_message_id')::bigint,
                     coalesce((checkpoint->>'pages')::bigint, 0),
                     coalesce((checkpoint->>'revisions')::bigint, 0),
-                    expires_at > now()
+                    expires_at > now(),
+                    coalesce((checkpoint->>'unread')::boolean, false)
              from channel_digests.leases
              where resource_kind = $1 and resource_id = $2",
         )
@@ -299,26 +362,30 @@ impl<P: PublicChannelProvider> AcquisitionEngine<P> {
         .fetch_optional(self.revisions.pool())
         .await
         .map_err(|_| AcquisitionError::Unavailable)?;
-        let Some((state, before, pages, revisions, wait_active)) = checkpoint else {
-            return Ok((None, 0, 0));
+        let Some((state, before, pages, revisions, wait_active, unread)) = checkpoint else {
+            return Ok(Walk::default());
         };
         if state.as_deref() == Some("flood_wait") && wait_active {
             return Err(AcquisitionError::Deferred);
         }
-        let pages = usize::try_from(pages).map_err(|_| AcquisitionError::Unavailable)?;
-        let revisions = usize::try_from(revisions).map_err(|_| AcquisitionError::Unavailable)?;
+        let mut walk = Walk {
+            before,
+            pages: usize::try_from(pages).map_err(|_| AcquisitionError::Unavailable)?,
+            revisions: usize::try_from(revisions).map_err(|_| AcquisitionError::Unavailable)?,
+            unread,
+            whole_text_failed: false,
+        };
         if state.as_deref() == Some("completed") {
-            return Ok((None, request.max_pages, revisions));
+            walk.before = None;
+            walk.pages = request.max_pages;
         }
-        Ok((before, pages, revisions))
+        Ok(walk)
     }
 
     async fn checkpoint(
         &self,
         request: &AcquisitionRequest<'_>,
-        before: Option<i64>,
-        pages: usize,
-        revisions: usize,
+        walk: &Walk,
         state: &str,
         retry_after: Option<Duration>,
     ) -> Result<(), AcquisitionError> {
@@ -330,7 +397,8 @@ impl<P: PublicChannelProvider> AcquisitionEngine<P> {
                      case when $8::bigint is null then now() + interval '5 minutes'
                           else now() + ($8 * interval '1 second') end,
                      jsonb_build_object('channel_id', $4::text, 'before_message_id', $5,
-                                        'pages', $6, 'revisions', $7, 'state', $9))
+                                        'pages', $6, 'revisions', $7, 'state', $9,
+                                        'unread', $10))
              on conflict (resource_kind, resource_id) do update
              set checkpoint = excluded.checkpoint, acquired_at = excluded.acquired_at,
                  expires_at = excluded.expires_at, holder_id = excluded.holder_id",
@@ -339,16 +407,37 @@ impl<P: PublicChannelProvider> AcquisitionEngine<P> {
         .bind(request.run_id)
         .bind(Uuid::now_v7())
         .bind(request.channel_id)
-        .bind(before)
-        .bind(i64::try_from(pages).map_err(|_| AcquisitionError::Unavailable)?)
-        .bind(i64::try_from(revisions).map_err(|_| AcquisitionError::Unavailable)?)
+        .bind(walk.before)
+        .bind(i64::try_from(walk.pages).map_err(|_| AcquisitionError::Unavailable)?)
+        .bind(i64::try_from(walk.revisions).map_err(|_| AcquisitionError::Unavailable)?)
         .bind(retry_seconds)
         .bind(state)
+        .bind(walk.unread)
         .execute(self.revisions.pool())
         .await
         .map_err(|_| AcquisitionError::Unavailable)?;
         Ok(())
     }
+}
+
+impl Walk {
+    fn report(&self, partial: bool) -> AcquisitionReport {
+        AcquisitionReport {
+            pages: self.pages,
+            revisions: self.revisions,
+            partial,
+        }
+    }
+}
+
+/// What became of one page.
+enum StoredPage {
+    Whole {
+        /// Whether the page held a post from before the window.
+        reached_window_start: bool,
+    },
+    /// Telegram asks to wait, and the page has to be read again.
+    FloodWait(Duration),
 }
 
 /// The ids a page proves: from its lowest id, or from the channel start for a short last page.

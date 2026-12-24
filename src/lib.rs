@@ -23,6 +23,7 @@ mod reports;
 mod result_reader;
 mod retention;
 mod revisions;
+mod rich_text;
 mod runs;
 mod runtime;
 mod session;

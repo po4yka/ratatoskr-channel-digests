@@ -131,19 +131,42 @@ Tests: `tests/registration.rs`.
 - The window includes its start and excludes its end. The walk ends after the page that holds a post from before the start. That page is stored in full, and the checkpoint is `completed`.
 - The checkpoint is stored after every page, so a restart continues there.
 - A flood wait of Telegram is stored, up to one hour. The run stays open and is not read again before the wait ends, also after a restart.
-- A post without text or over 16384 bytes is not stored.
+- A post without text is not stored. A post of the window whose text cannot be stored whole is not stored either, and the run is then incomplete, see [Long and rich posts](#long-and-rich-posts).
 - The same text of a post is stored once. Changed text adds a revision with its own SHA-256, and revisions never change. The link is `https://t.me/<username>/<message id>`.
 
 A run is marked `acquisition_incomplete` when one of these is true:
 
 - a subscribed channel was unavailable;
 - a walk stopped at a provider error after it already had pages;
+- a post of the window has text that could not be stored whole;
 - a walk reached the page limit while every page still reached into the window (checkpoint `page_limit`);
 - the window held more posts than the digest takes.
 
 An unavailable channel is never reported as empty, and it never erases what the other channels gave.
 
 Tests: `tests/acquisition.rs`, `tests/revisions.rs`, `tests/incomplete_acquisition.rs`.
+
+### Long and rich posts
+
+- The text of one post is at most 16384 bytes, the limit of the contract. A longer text is never cut.
+- A rich message holds its text in blocks. They become plain text in reading order, with an empty line between two blocks. Formatting is dropped, and a link keeps its text and loses its address.
+
+| Part of a rich message | Becomes |
+|---|---|
+| title, subtitle, author, heading, paragraph, preformatted text, footer, quote with its caption, formula | its text |
+| list | one line for each item, with `-`, or with the number of the item |
+| table | its title, then one line for each row, with a vertical bar between the cells |
+| section that can be opened, collage, slideshow, cover, embedded post | the text of the blocks inside, with the title or author |
+| picture, video, audio, document, map, embedded page | only its caption; the medium is left out |
+| custom emoji, date, button inside a text | its text |
+| picture inside a text, divider, anchor, row of buttons, channel card, related articles, thinking mark of an AI | left out |
+
+- Text is missing when Telegram marks the message as a part, when it holds a block that this version does not know, or when it is nested deeper than 64 levels. For such a post of the window the worker asks Telegram once for the whole message, with a limit of 15 seconds. It takes the answer only when that answer has none of these signs.
+- After a failed request the worker asks for no other whole message in that walk. A flood wait defers the run as for a page.
+- The checkpoint keeps the mark, so a restart does not turn the run into a complete one.
+- A post from outside the window never changes the run.
+
+Tests: `tests/long_posts.rs`, `src/rich_text.rs`.
 
 ## Deleted posts
 

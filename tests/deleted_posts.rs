@@ -460,6 +460,7 @@ fn post(message_id: i64, body: &str, published_at: &str) -> ProviderPost {
         body: body.to_owned(),
         published_at: published_at.to_owned(),
         deleted: false,
+        truncated: false,
     }
 }
 
