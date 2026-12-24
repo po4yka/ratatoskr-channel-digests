@@ -77,16 +77,12 @@ async fn twenty_first_active_subscription_fails_the_operation_and_acks() -> Test
         "the limit refusal is a durable outcome that must be acknowledged, got {outcome:?}"
     );
 
-    let inbox: (String, Option<String>) = sqlx::query_as(
-        "select state, safe_failure_class from channel_digests.inbox_messages where message_id = $1",
-    )
-    .bind(message)
-    .fetch_one(database.pool())
-    .await?;
-    assert_eq!(
-        inbox,
-        ("failed".to_owned(), Some("subscription_limit".to_owned()))
-    );
+    let inbox: (String,) =
+        sqlx::query_as("select outcome from channel_digests.inbox where message_id = $1")
+            .bind(message)
+            .fetch_one(database.pool())
+            .await?;
+    assert_eq!(inbox.0, "rejected");
     let reports = raw_reports(database.pool(), operation).await?;
     assert_eq!(statuses(&reports), ["failed"]);
     let report = typed(&reports, 0)?;
@@ -400,13 +396,11 @@ async fn occurrence_reports_succeeded_on_its_own_operation_and_scheduled_runs_re
     let schedule_owner = Uuid::now_v7();
     let occurrence_operation = Uuid::now_v7();
     let occurrence = format!("schedule-occurrence:{}", Uuid::now_v7());
-    let payload = serde_json::to_vec(&json!({"occurrence_ref": occurrence}))?;
     let coordinator = DigestCoordinator::new(database.pool().clone());
     assert_eq!(
         coordinator
             .accept_occurrence(&OccurrenceRequest {
                 message_id: Uuid::now_v7(),
-                payload: &payload,
                 occurrence_key: &occurrence,
                 previous_due_at: "2026-08-28T10:00:00Z",
                 due_at: WINDOW_END,
@@ -426,7 +420,7 @@ async fn occurrence_reports_succeeded_on_its_own_operation_and_scheduled_runs_re
         Some("fanned_out")
     );
     let report_owner: (Uuid,) = sqlx::query_as(
-        "select owner_id from channel_digests.outbox_messages where operation_id = $1",
+        "select substr(payload->>'tenant_id', 6)::uuid from channel_digests.outbox where payload #>> '{payload,operation_id}' = $1::uuid::text",
     )
     .bind(occurrence_operation)
     .fetch_one(database.pool())
@@ -581,7 +575,7 @@ async fn reset(pool: &sqlx::PgPool) -> Result<(), sqlx::Error> {
                   channel_digests.digest_manifests,
                   channel_digests.post_revisions, channel_digests.subscriptions,
                   channel_digests.channels, channel_digests.digest_runs,
-                  channel_digests.inbox_messages, channel_digests.outbox_messages,
+                  channel_digests.inbox, channel_digests.outbox,
                   channel_digests.leases cascade",
     )
     .execute(pool)
@@ -666,9 +660,9 @@ async fn run_state(
 
 async fn raw_reports(pool: &sqlx::PgPool, operation: Uuid) -> Result<Vec<Value>, sqlx::Error> {
     let rows: Vec<(Value,)> = sqlx::query_as(
-        "select payload from channel_digests.outbox_messages
-         where subject = 'platform.operation.reported.v1' and operation_id = $1
-         order by created_at, outbox_id",
+        "select payload->'payload' from channel_digests.outbox
+         where subject = 'evt.platform.operation.reported.v1' and payload #>> '{payload,operation_id}' = $1::uuid::text
+         order by position",
     )
     .bind(operation)
     .fetch_all(pool)
@@ -723,9 +717,9 @@ async fn install_report_fault(pool: &sqlx::PgPool) -> Result<(), sqlx::Error> {
          language plpgsql as $$
          begin raise exception 'report insert refused by fault injection'; end;
          $$;
-         drop trigger if exists refuse_report_inserts on channel_digests.outbox_messages;
-         create trigger refuse_report_inserts before insert on channel_digests.outbox_messages
-         for each row when (new.subject = 'platform.operation.reported.v1')
+         drop trigger if exists refuse_report_inserts on channel_digests.outbox;
+         create trigger refuse_report_inserts before insert on channel_digests.outbox
+         for each row when (new.subject = 'evt.platform.operation.reported.v1')
          execute function channel_digests.refuse_report_inserts();",
     )
     .execute(pool)
@@ -735,7 +729,7 @@ async fn install_report_fault(pool: &sqlx::PgPool) -> Result<(), sqlx::Error> {
 
 async fn remove_report_fault(pool: &sqlx::PgPool) -> Result<(), sqlx::Error> {
     sqlx::raw_sql(
-        "drop trigger if exists refuse_report_inserts on channel_digests.outbox_messages;
+        "drop trigger if exists refuse_report_inserts on channel_digests.outbox;
          drop function if exists channel_digests.refuse_report_inserts();",
     )
     .execute(pool)

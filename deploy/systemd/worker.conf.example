@@ -1,4 +1,4 @@
-# /etc/ratatoskr/channel-digests-worker.conf -- root:ratatoskr-channel-digests-worker 0640
+# /etc/ratatoskr/channel-digests-worker.conf -- root:ratatoskr-channel-digests 0640
 # The only process that holds the Telegram session. It reads commands from the bus, acquires public
 # channel posts, builds manifests and settles Knowledge's recap facts.
 #

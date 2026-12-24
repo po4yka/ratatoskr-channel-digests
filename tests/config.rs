@@ -65,9 +65,6 @@ fn configuration_is_strict_finite_and_role_scoped() -> Result<(), Box<dyn std::e
         .ok_or("worker provider is absent")?;
     assert_eq!(provider.max_concurrency, 2);
     assert!((1..=100).contains(&worker.limits.source_count));
-    assert!((1..=20).contains(&worker.limits.channel_count));
-    assert!((1..=16_384).contains(&worker.limits.source_bytes));
-    assert!((1..=10).contains(&worker.limits.retry_attempts));
     let rendered = format!("{worker:?}");
     assert!(!rendered.contains("api-hash-LEAKME"));
     assert!(!rendered.contains("service-LEAKME"));
@@ -585,4 +582,19 @@ fn the_telemetry_keys_are_accepted_by_both_roles_and_validated()
         }
     }
     Ok(())
+}
+
+#[test]
+fn a_limit_without_an_effect_is_refused() {
+    for key in [
+        "RATATOSKR__LIMITS__CHANNEL_COUNT",
+        "RATATOSKR__LIMITS__SOURCE_BYTES",
+        "RATATOSKR__LIMITS__RETRY_ATTEMPTS",
+    ] {
+        for role in [Role::Api, Role::Worker] {
+            let refused = Config::from_environment(role, base().into_iter().chain([(key, "1")]))
+                .expect_err("a key that changes nothing must stop the start");
+            assert!(refused.to_string().contains(key), "{role:?}: {refused}");
+        }
+    }
 }

@@ -285,41 +285,64 @@ create table if not exists channel_digests.digest_results (
     unique (owner_id, result_id)
 );
 
-create table if not exists channel_digests.inbox_messages (
-    message_id uuid primary key,
-    subject text not null,
-    semantic_key text not null,
-    payload_sha256 text not null check (length(payload_sha256) = 64),
-    state text not null check (state in ('processing', 'completed', 'failed')),
-    received_at timestamptz not null default now(),
-    completed_at timestamptz,
-    safe_failure_class text,
-    unique (subject, semantic_key)
+-- The outbox and the inbox are the tables of ratatoskr-service-runtime (crates/service-runtime/sql/
+-- messaging.sql in ratatoskr-contracts). This service adds the check of its subjects, and the
+-- semantic key with its constraint.
+create table if not exists channel_digests.outbox (
+    message_id       uuid        primary key,
+    position         bigint      generated always as identity,
+    subject          text        not null,
+    payload          jsonb       not null,
+    enqueued_at      timestamptz not null default clock_timestamp(),
+    attempt_count    integer     not null default 0,
+    next_attempt_at  timestamptz not null default clock_timestamp(),
+    claimed_by       uuid,
+    claimed_until    timestamptz,
+    published_at     timestamptz,
+    stream_sequence  bigint,
+    last_error       text,
+    undeliverable_at timestamptz,
+
+    constraint outbox_subject_is_a_message_subject
+        check (subject ~ '^(cmd|evt)(\.[a-z][a-z0-9_-]*){2,}\.v[1-9][0-9]*$'),
+    constraint outbox_payload_is_an_object
+        check (jsonb_typeof(payload) = 'object'),
+    constraint outbox_attempt_count_is_not_negative
+        check (attempt_count >= 0),
+    constraint outbox_claim_is_whole
+        check ((claimed_by is null) = (claimed_until is null)),
+    constraint outbox_last_error_is_a_class
+        check (last_error ~ '^[a-z][a-z0-9_]{0,63}$'),
+    constraint outbox_has_one_final_state
+        check (published_at is null or undeliverable_at is null),
+    constraint outbox_subject_is_published_here
+        check (subject in (
+            'cmd.knowledge.channel_digest_recap.requested.v1',
+            'cmd.platform.schedule.registration_requested.v1',
+            'evt.platform.notification.raised.v1',
+            'evt.platform.operation.reported.v1'
+        ))
 );
 
-create table if not exists channel_digests.outbox_messages (
-    outbox_id uuid primary key,
-    subject text not null check (subject in (
-        'knowledge.channel_digest_recap.requested.v1',
-        'platform.notification.raised.v1',
-        'platform.operation.reported.v1',
-        'platform.schedule.registration_requested.v1'
-    )),
-    semantic_key text not null,
-    owner_id uuid not null,
-    operation_id uuid,
-    causation_ref text,
-    payload jsonb not null,
-    created_at timestamptz not null default now(),
-    published_at timestamptz,
-    attempts integer not null default 0 check (attempts >= 0),
-    next_attempt_at timestamptz not null default now(),
-    safe_failure_class text,
-    unique (subject, semantic_key)
+create index if not exists outbox_unpublished_idx on channel_digests.outbox (position)
+    where published_at is null and undeliverable_at is null;
+
+create table if not exists channel_digests.inbox (
+    consumer    text        not null,
+    message_id  uuid        not null,
+    subject     text        not null,
+    outcome     text        not null,
+    consumed_at timestamptz not null default clock_timestamp(),
+    -- What the message asks for, such as its idempotency key.
+    semantic_key text,
+
+    constraint inbox_message_is_consumed_once
+        primary key (consumer, message_id),
+    constraint inbox_outcome_is_known
+        check (outcome in ('applied', 'skipped', 'rejected')),
+    constraint inbox_semantic_key_is_consumed_once
+        unique (consumer, semantic_key)
 );
-create index if not exists outbox_pending_idx
-    on channel_digests.outbox_messages (next_attempt_at, created_at)
-    where published_at is null;
 
 create table if not exists channel_digests.leases (
     resource_kind text not null,

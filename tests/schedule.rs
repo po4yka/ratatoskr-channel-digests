@@ -19,7 +19,7 @@ async fn occurrences_fan_out_once_through_the_run_engine() -> Result<(), Box<dyn
                   channel_digests.digest_manifests,
                   channel_digests.post_revisions, channel_digests.subscriptions,
                   channel_digests.channels, channel_digests.digest_runs,
-                  channel_digests.inbox_messages, channel_digests.outbox_messages,
+                  channel_digests.inbox, channel_digests.outbox,
                   channel_digests.leases cascade",
     )
     .execute(database.pool())
@@ -45,11 +45,9 @@ async fn occurrences_fan_out_once_through_the_run_engine() -> Result<(), Box<dyn
         .await?;
     let coordinator = DigestCoordinator::new(database.pool().clone());
     let occurrence = format!("schedule-occurrence:{}", Uuid::now_v7());
-    let payload = serde_json::to_vec(&serde_json::json!({"occurrence_ref": occurrence}))?;
     let message_id = Uuid::now_v7();
     let request = OccurrenceRequest {
         message_id,
-        payload: &payload,
         occurrence_key: &occurrence,
         previous_due_at: "1999-12-30T10:00:00Z",
         due_at: "1999-12-31T10:00:00Z",
@@ -70,7 +68,7 @@ async fn occurrences_fan_out_once_through_the_run_engine() -> Result<(), Box<dyn
     ).bind(inactive_owner).bind(&occurrence).fetch_one(database.pool()).await?;
     assert_eq!(counts, (1, 0));
     let deliveries: (i64,) = sqlx::query_as(
-        "select count(*) from channel_digests.outbox_messages where subject like 'telegram.%'",
+        "select count(*) from channel_digests.outbox where subject like '%telegram.%'",
     )
     .fetch_one(database.pool())
     .await?;
@@ -92,11 +90,9 @@ async fn fan_out_uses_the_configured_language() -> Result<(), Box<dyn std::error
             .set(owner, "language_channel", true, "1999-12-29T10:00:00Z")
             .await?;
         let occurrence = format!("schedule-occurrence:{}", Uuid::now_v7());
-        let payload = serde_json::to_vec(&serde_json::json!({"occurrence_ref": occurrence}))?;
         let outcome = coordinator
             .accept_occurrence(&OccurrenceRequest {
                 message_id: Uuid::now_v7(),
-                payload: &payload,
                 occurrence_key: &occurrence,
                 previous_due_at: "1999-12-30T10:00:00Z",
                 due_at: "1999-12-31T10:00:00Z",

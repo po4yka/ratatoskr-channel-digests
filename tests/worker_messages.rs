@@ -3,9 +3,8 @@
 use std::time::Duration;
 
 use ratatoskr_channel_digest_contracts::OutputLanguage;
-use ratatoskr_channel_digests::{
-    Database, DeliveryDisposition, SubscriptionRepository, WorkerMessageHandler,
-};
+use ratatoskr_channel_digests::{Database, SubscriptionRepository, WorkerMessageHandler};
+use ratatoskr_service_runtime::Disposition;
 use uuid::Uuid;
 
 #[tokio::test]
@@ -43,7 +42,7 @@ async fn exact_envelopes_drive_one_durable_effect() -> Result<(), Box<dyn std::e
                 &envelope,
             )
             .await,
-        DeliveryDisposition::Ack
+        Disposition::Done
     );
     assert_eq!(
         handler
@@ -52,12 +51,12 @@ async fn exact_envelopes_drive_one_durable_effect() -> Result<(), Box<dyn std::e
                 &envelope,
             )
             .await,
-        DeliveryDisposition::Ack
+        Disposition::Done
     );
     let counts: (i64, i64, i64) = sqlx::query_as(
-        "select (select count(*) from channel_digests.inbox_messages where message_id = $1),
+        "select (select count(*) from channel_digests.inbox where message_id = $1),
                 (select count(*) from channel_digests.subscriptions where owner_id = $2),
-                (select count(*) from channel_digests.outbox_messages where semantic_key = $3)",
+                (select count(*) from channel_digests.outbox where 'operation:' || (payload #>> '{payload,operation_id}') || ':' || (payload #>> '{payload,status}') = $3)",
     )
     .bind(command_id)
     .bind(owner)
@@ -75,7 +74,7 @@ async fn exact_envelopes_drive_one_durable_effect() -> Result<(), Box<dyn std::e
                 &serde_json::to_vec(&foreign)?,
             )
             .await,
-        DeliveryDisposition::Term
+        Disposition::Reject("invalid_message")
     );
     database.close().await;
     Ok(())
@@ -120,13 +119,13 @@ async fn run_envelope_preserves_selected_identity_and_replays()
             handler
                 .handle("cmd.channel_digest.run.requested.v1", &envelope)
                 .await,
-            DeliveryDisposition::Ack
+            Disposition::Done
         );
     }
     let durable: (Uuid, i64, i64) = sqlx::query_as(
         "select r.run_id,
-                (select count(*) from channel_digests.inbox_messages where message_id = $1),
-                (select count(*) from channel_digests.outbox_messages where semantic_key = $4)
+                (select count(*) from channel_digests.inbox where message_id = $1),
+                (select count(*) from channel_digests.outbox where 'operation:' || (payload #>> '{payload,operation_id}') || ':' || (payload #>> '{payload,status}') = $4)
          from channel_digests.digest_runs r where r.owner_id = $3 and r.idempotency_key = $2",
     )
     .bind(command_id)
@@ -183,12 +182,12 @@ async fn schedule_occurrence_envelope_fans_out_once_to_active_owners()
                     &envelope,
                 )
                 .await,
-            DeliveryDisposition::Ack
+            Disposition::Done
         );
     }
     let counts: (i64, i64) = sqlx::query_as(
         "select (select count(*) from channel_digests.digest_runs where owner_id = $1 and idempotency_key = $2),
-                (select count(*) from channel_digests.inbox_messages where message_id = $3)",
+                (select count(*) from channel_digests.inbox where message_id = $3)",
     )
     .bind(owner)
     .bind(format!("schedule-occurrence:{occurrence_id}"))
@@ -242,14 +241,14 @@ async fn schedule_occurrence_accepts_a_platform_contract_envelope_and_terminates
             handler
                 .handle(subject, &serde_json::to_vec(&envelope)?)
                 .await,
-            DeliveryDisposition::Ack
+            Disposition::Done
         );
     }
 
     let reports: (i64, i64) = sqlx::query_as(
-        "select count(*), count(*) filter (where owner_id = $2 and payload->>'status' = 'succeeded' and payload->>'stage' = 'fanned_out')
-         from channel_digests.outbox_messages
-         where subject = 'platform.operation.reported.v1' and operation_id = $1",
+        "select count(*), count(*) filter (where substr(payload->>'tenant_id', 6)::uuid = $2 and payload #>> '{payload,status}' = 'succeeded' and payload #>> '{payload,stage}' = 'fanned_out')
+         from channel_digests.outbox
+         where subject = 'evt.platform.operation.reported.v1' and payload #>> '{payload,operation_id}' = $1::uuid::text",
     )
     .bind(operation_id)
     .bind(schedule_owner)
@@ -283,7 +282,7 @@ async fn schedule_occurrence_accepts_a_platform_contract_envelope_and_terminates
             handler
                 .handle(subject, &serde_json::to_vec(&malformed)?)
                 .await,
-            DeliveryDisposition::Term,
+            Disposition::Reject("invalid_message"),
             "an occurrence without its operation or owner must be terminated"
         );
     }
@@ -343,10 +342,10 @@ async fn rejection_state(
     command_id: Uuid,
 ) -> Result<(i64, Vec<(String, String, bool)>, Option<String>), Box<dyn std::error::Error>> {
     let reports: Vec<(String, String, bool)> = sqlx::query_as(
-        "select semantic_key, payload->'error'->>'code', (payload->'error'->>'retryable')::boolean
-         from channel_digests.outbox_messages
-         where subject = 'platform.operation.reported.v1' and operation_id = $1
-         order by created_at, outbox_id",
+        "select 'operation:' || (payload #>> '{payload,operation_id}') || ':' || (payload #>> '{payload,status}'), payload #>> '{payload,error,code}', (payload #>> '{payload,error,retryable}')::boolean
+         from channel_digests.outbox
+         where subject = 'evt.platform.operation.reported.v1' and payload #>> '{payload,operation_id}' = $1::uuid::text
+         order by position",
     )
     .bind(operation)
     .fetch_all(database.pool())
@@ -357,7 +356,7 @@ async fn rejection_state(
             .fetch_one(database.pool())
             .await?;
     let inbox: Option<(String,)> =
-        sqlx::query_as("select state from channel_digests.inbox_messages where message_id = $1")
+        sqlx::query_as("select outcome from channel_digests.inbox where message_id = $1")
             .bind(command_id)
             .fetch_optional(database.pool())
             .await?;
@@ -396,7 +395,7 @@ async fn a_run_command_that_fails_validation_after_decoding_reports_failed()
                 handler
                     .handle(RUN_SUBJECT, &serde_json::to_vec(&envelope)?)
                     .await,
-                DeliveryDisposition::Ack,
+                Disposition::Done,
                 "an attributable invalid command is acknowledged, not terminated"
             );
         }
@@ -411,7 +410,7 @@ async fn a_run_command_that_fails_validation_after_decoding_reports_failed()
             )],
             "exactly one non-retryable failed report"
         );
-        assert_eq!(inbox.as_deref(), Some("failed"));
+        assert_eq!(inbox.as_deref(), Some("rejected"));
     }
     database.close().await;
     Ok(())
@@ -444,7 +443,7 @@ async fn a_subscription_command_that_fails_validation_reports_failed()
             handler
                 .handle(SUBSCRIPTION_SUBJECT, &serde_json::to_vec(&envelope)?)
                 .await,
-            DeliveryDisposition::Ack
+            Disposition::Done
         );
         let (_, reports, inbox) = rejection_state(&database, operation, command_id).await?;
         assert_eq!(
@@ -455,7 +454,7 @@ async fn a_subscription_command_that_fails_validation_reports_failed()
                 false
             )]
         );
-        assert_eq!(inbox.as_deref(), Some("failed"));
+        assert_eq!(inbox.as_deref(), Some("rejected"));
     }
     let stored: (i64,) = sqlx::query_as(
         "select count(*) from channel_digests.subscriptions where owner_id in ($1, $2)",
@@ -514,15 +513,15 @@ async fn a_command_that_cannot_be_attributed_is_still_terminated_without_a_repor
             handler
                 .handle(RUN_SUBJECT, &serde_json::to_vec(&envelope)?)
                 .await,
-            DeliveryDisposition::Term
+            Disposition::Reject("invalid_message")
         );
     }
     assert_eq!(
         handler.handle(RUN_SUBJECT, b"{not json").await,
-        DeliveryDisposition::Term
+        Disposition::Reject("invalid_message")
     );
     let reports: (i64,) = sqlx::query_as(
-        "select count(*) from channel_digests.outbox_messages where operation_id = $1",
+        "select count(*) from channel_digests.outbox where payload #>> '{payload,operation_id}' = $1::uuid::text",
     )
     .bind(operation)
     .fetch_one(database.pool())
@@ -567,7 +566,7 @@ async fn the_worker_handler_passes_its_schedule_language_to_the_fan_out()
                 &serde_json::to_vec(&envelope)?,
             )
             .await,
-        DeliveryDisposition::Ack
+        Disposition::Done
     );
     let stored: (String,) = sqlx::query_as(
         "select output_language from channel_digests.digest_runs where owner_id = $1 and idempotency_key = $2",

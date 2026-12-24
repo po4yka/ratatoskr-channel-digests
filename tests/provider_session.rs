@@ -6,15 +6,16 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use ratatoskr_channel_digests::{
-    Database, ProviderError, ProviderPage, ProviderState, ProviderSupervisor,
-    PublicChannelProvider, PublicChannelUsername, RetentionCounter, SubscriptionRepository,
+    Database, ProviderError, ProviderPage, ProviderSupervisor, PublicChannelProvider,
+    PublicChannelUsername, RetentionCounter, SubscriptionRepository,
 };
-use tokio::sync::watch;
+use ratatoskr_service_runtime::{Attempt, ComponentState, Readiness};
+use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
-const NOTIFICATION: &str = "platform.notification.raised.v1";
+const NOTIFICATION: &str = "evt.platform.notification.raised.v1";
 
 /// The Telegram side of the test: the answer to a connection and the calls that arrived.
 #[derive(Default)]
@@ -75,18 +76,25 @@ impl PublicChannelProvider for Connection {
     }
 }
 
+/// The state after Telegram refused the session.
+const REFUSED: ComponentState = ComponentState::Down("reauth_required");
+
 /// One start of the worker's provider task.
 struct Worker {
-    state: watch::Receiver<ProviderState>,
-    drain: watch::Sender<bool>,
+    readiness: Readiness,
+    shutdown: CancellationToken,
     task: tokio::task::JoinHandle<()>,
 }
 
 impl Worker {
     fn start(pool: &sqlx::PgPool, telegram: &Arc<Telegram>) -> Self {
         let supervisor = ProviderSupervisor::new(pool.clone(), 100, RetentionCounter::new());
-        let state = supervisor.state();
-        let (drain, draining) = watch::channel(false);
+        let readiness = Readiness::new();
+        let attempt = Attempt {
+            component: readiness.component("provider"),
+            shutdown: CancellationToken::new(),
+        };
+        let shutdown = attempt.shutdown.clone();
         let telegram = Arc::clone(telegram);
         let connect = move || {
             let telegram = Arc::clone(&telegram);
@@ -96,22 +104,31 @@ impl Worker {
                 answer.map_or(Ok(Connection(telegram)), Err)
             }
         };
-        let task = tokio::spawn(supervisor.run(connect, draining));
-        Self { state, drain, task }
+        let task = tokio::spawn(async move { supervisor.run(connect, &attempt).await });
+        Self {
+            readiness,
+            shutdown,
+            task,
+        }
     }
 
-    async fn reaches(&mut self, wanted: ProviderState) -> TestResult {
-        tokio::time::timeout(
-            Duration::from_secs(5),
-            self.state.wait_for(|state| *state == wanted),
-        )
+    fn state(&self) -> Option<ComponentState> {
+        self.readiness.components().first().map(|(_, state)| *state)
+    }
+
+    async fn reaches(&self, wanted: ComponentState) -> TestResult {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while self.state() != Some(wanted) {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
         .await
-        .map_err(|_| format!("the provider never became {wanted:?}"))??;
+        .map_err(|_| format!("the provider never became {wanted:?}"))?;
         Ok(())
     }
 
     async fn stop(self) -> TestResult {
-        self.drain.send(true)?;
+        self.shutdown.cancel();
         tokio::time::timeout(Duration::from_secs(5), self.task).await??;
         Ok(())
     }
@@ -126,14 +143,12 @@ async fn a_session_revoked_during_a_run_stops_the_calls_and_notifies_the_owner_o
     subscribe(pool, owner, "first_channel", true).await?;
     subscribe(pool, owner, "second_channel", true).await?;
     let telegram = Arc::new(Telegram::default());
-    let mut worker = Worker::start(pool, &telegram);
-    worker.reaches(ProviderState::Ready).await?;
+    let worker = Worker::start(pool, &telegram);
+    worker.reaches(ComponentState::Ready).await?;
 
     telegram.revoke();
     scheduled_run(pool, owner).await?;
-    worker
-        .reaches(ProviderState::ReauthorizationRequired)
-        .await?;
+    worker.reaches(REFUSED).await?;
     let waiting = scheduled_run(pool, owner).await?;
     tokio::time::sleep(Duration::from_millis(2_500)).await;
 
@@ -147,15 +162,13 @@ async fn a_session_revoked_during_a_run_stops_the_calls_and_notifies_the_owner_o
         2,
         "one new connection confirms the refusal, and no other follows"
     );
-    assert_eq!(
-        *worker.state.borrow(),
-        ProviderState::ReauthorizationRequired
-    );
+    assert_eq!(worker.state(), Some(REFUSED));
     assert_eq!(run_state(pool, waiting).await?, "accepted");
-    let queued: Vec<(String, Uuid)> =
-        sqlx::query_as("select subject, owner_id from channel_digests.outbox_messages")
-            .fetch_all(pool)
-            .await?;
+    let queued: Vec<(String, Uuid)> = sqlx::query_as(
+        "select subject, substr(payload->>'tenant_id', 6)::uuid from channel_digests.outbox",
+    )
+    .fetch_all(pool)
+    .await?;
     assert_eq!(
         queued,
         [(NOTIFICATION.to_owned(), owner)],
@@ -176,37 +189,31 @@ async fn a_restart_repeats_no_notification_until_the_session_worked_again() -> T
     telegram.revoke();
 
     for start in ["first", "second"] {
-        let mut worker = Worker::start(pool, &telegram);
-        worker
-            .reaches(ProviderState::ReauthorizationRequired)
-            .await?;
+        let worker = Worker::start(pool, &telegram);
+        worker.reaches(REFUSED).await?;
         worker.stop().await?;
         assert_eq!(notified(pool).await?, [owner], "{start} start");
     }
 
     // A network failure between two refusals is no working session.
     telegram.answer_connections(Some(ProviderError::Unavailable));
-    let mut worker = Worker::start(pool, &telegram);
+    let worker = Worker::start(pool, &telegram);
     let connections = telegram.connections.load(Ordering::SeqCst);
     while telegram.connections.load(Ordering::SeqCst) == connections {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     telegram.revoke();
-    worker
-        .reaches(ProviderState::ReauthorizationRequired)
-        .await?;
+    worker.reaches(REFUSED).await?;
     worker.stop().await?;
     assert_eq!(notified(pool).await?, [owner], "after a network failure");
 
     telegram.accept();
-    let mut worker = Worker::start(pool, &telegram);
-    worker.reaches(ProviderState::Ready).await?;
+    let worker = Worker::start(pool, &telegram);
+    worker.reaches(ComponentState::Ready).await?;
     worker.stop().await?;
     telegram.revoke();
-    let mut worker = Worker::start(pool, &telegram);
-    worker
-        .reaches(ProviderState::ReauthorizationRequired)
-        .await?;
+    let worker = Worker::start(pool, &telegram);
+    worker.reaches(REFUSED).await?;
     worker.stop().await?;
     assert_eq!(notified(pool).await?, [owner, owner], "a second revocation");
     database.close().await;
@@ -220,13 +227,13 @@ async fn a_network_failure_recovers_by_itself_without_a_notification() -> TestRe
     subscribe(pool, Uuid::now_v7(), "network_channel", true).await?;
     let telegram = Arc::new(Telegram::default());
     telegram.answer_connections(Some(ProviderError::Unavailable));
-    let mut worker = Worker::start(pool, &telegram);
+    let worker = Worker::start(pool, &telegram);
     while telegram.connections.load(Ordering::SeqCst) < 2 {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
-    assert_eq!(*worker.state.borrow(), ProviderState::Unavailable);
+    assert_eq!(worker.state(), Some(ComponentState::Down("unavailable")));
     telegram.accept();
-    worker.reaches(ProviderState::Ready).await?;
+    worker.reaches(ComponentState::Ready).await?;
     assert_eq!(notified(pool).await?, Vec::<Uuid>::new());
     worker.stop().await?;
     database.close().await;
@@ -246,10 +253,8 @@ async fn every_owner_with_an_active_subscription_is_notified_once() -> TestResul
     subscribe(pool, Uuid::now_v7(), "shared_channel", false).await?;
     let telegram = Arc::new(Telegram::default());
     telegram.revoke();
-    let mut worker = Worker::start(pool, &telegram);
-    worker
-        .reaches(ProviderState::ReauthorizationRequired)
-        .await?;
+    let worker = Worker::start(pool, &telegram);
+    worker.reaches(REFUSED).await?;
     worker.stop().await?;
     assert_eq!(notified(pool).await?, active);
     database.close().await;
@@ -265,7 +270,7 @@ async fn fresh_database() -> Result<Database, Box<dyn std::error::Error>> {
                   channel_digests.digest_manifests,
                   channel_digests.post_revisions, channel_digests.subscriptions,
                   channel_digests.channels, channel_digests.digest_runs,
-                  channel_digests.inbox_messages, channel_digests.outbox_messages,
+                  channel_digests.inbox, channel_digests.outbox,
                   channel_digests.leases, channel_digests.provider_status cascade",
     )
     .execute(database.pool())
@@ -304,7 +309,7 @@ async fn run_state(pool: &sqlx::PgPool, run: Uuid) -> Result<String, sqlx::Error
 /// The owners of every queued notification.
 async fn notified(pool: &sqlx::PgPool) -> Result<Vec<Uuid>, sqlx::Error> {
     sqlx::query_scalar(
-        "select owner_id from channel_digests.outbox_messages where subject = $1 order by owner_id",
+        "select substr(payload->>'tenant_id', 6)::uuid as owner from channel_digests.outbox where subject = $1 order by owner",
     )
     .bind(NOTIFICATION)
     .fetch_all(pool)

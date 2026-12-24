@@ -1,18 +1,19 @@
 //! Typed `platform.operation.reported.v1` rows queued in the transaction of the state they report.
 //!
 //! Every report is an [`OperationReported`] that passes its own validation before it is stored.
-//! The outbox keeps the bare typed payload; the bus wraps it into the contract envelope at
-//! publish time.
 
 use ratatoskr_error_contracts::{ErrorCode, ErrorEnvelope, WarningEnvelope};
-use ratatoskr_identifiers::{EntityRef, Extensions, OperationId, SafeMessage};
+use ratatoskr_identifiers::{EntityRef, Extensions, OperationId, SafeMessage, WireTimestamp};
 use ratatoskr_operation_contracts::{
     OperationReported, OperationResultKind, OperationResultRef, OperationStage, OperationStatus,
 };
 use sqlx::PgConnection;
 use uuid::Uuid;
 
-/// Outbox subject of every operation report.
+use crate::envelopes::OutboxRow;
+use crate::messaging::{self, EnqueueError};
+
+/// Contract type name of every operation report.
 pub(crate) const REPORT_SUBJECT: &str = "platform.operation.reported.v1";
 
 /// Result kind of the digest result a completed run points at.
@@ -112,23 +113,23 @@ impl OperationReportRow {
     /// Validates the report and queues it once per operation and status.
     pub(crate) async fn enqueue(self, connection: &mut PgConnection) -> Result<(), ReportError> {
         self.report.validate().map_err(|_| ReportError::Invalid)?;
-        let payload = serde_json::to_value(&self.report).map_err(|_| ReportError::Invalid)?;
-        sqlx::query(
-            "insert into channel_digests.outbox_messages (outbox_id, subject, semantic_key, owner_id, operation_id, causation_ref, payload) values ($1, $2, $3, $4, $5, $6, $7) on conflict (subject, semantic_key) do nothing",
+        let key = format!("operation:{}:{}", self.operation_id, self.report.status);
+        messaging::enqueue(
+            connection,
+            &OutboxRow {
+                outbox_id: messaging::derived_id(REPORT_SUBJECT, &key),
+                subject: REPORT_SUBJECT.to_owned(),
+                owner_id: self.owner_id,
+                causation_ref: self.causation,
+                created_at: WireTimestamp::now(),
+                payload: serde_json::to_value(&self.report).map_err(|_| ReportError::Invalid)?,
+            },
         )
-        .bind(Uuid::now_v7())
-        .bind(REPORT_SUBJECT)
-        .bind(format!(
-            "operation:{}:{}",
-            self.operation_id, self.report.status
-        ))
-        .bind(self.owner_id)
-        .bind(self.operation_id)
-        .bind(self.causation)
-        .bind(payload)
-        .execute(connection)
         .await
-        .map_err(|_| ReportError::Storage)?;
+        .map_err(|error| match error {
+            EnqueueError::Invalid(_) => ReportError::Invalid,
+            EnqueueError::Storage(_) => ReportError::Storage,
+        })?;
         Ok(())
     }
 }

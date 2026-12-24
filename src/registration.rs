@@ -2,18 +2,22 @@
 //!
 //! The registration is one outbox command, `platform.schedule.registration_requested.v1`, queued
 //! at worker start. Platform upserts on `(service_name, name)`, so the command is sent again only
-//! when the configured owner, cron expression or enablement differs from what was queued last.
+//! when it differs from the last one in the outbox. The relay deletes a published row after 7 days, so
+//! a later start sends the same registration again.
 
-use ratatoskr_channel_digest_contracts::{ChannelDigestScheduleOccurrenceRequested, sha256_hex};
+use ratatoskr_channel_digest_contracts::ChannelDigestScheduleOccurrenceRequested;
 use ratatoskr_event_envelope::CommandPayload as _;
-use ratatoskr_identifiers::{Extensions, UserId};
+use ratatoskr_identifiers::{Extensions, UserId, WireTimestamp};
 use ratatoskr_operation_contracts::{
     OperationKind, PlatformScheduleRegistrationRequested, ScheduleCronExpression,
     ScheduleRegistrationLabel,
 };
 use uuid::Uuid;
 
-use crate::ScheduleConfig;
+use crate::envelopes::OutboxRow;
+use crate::{ScheduleConfig, messaging};
+
+const REGISTRATION_SUBJECT: &str = PlatformScheduleRegistrationRequested::COMMAND_TYPE;
 
 /// Name this service registers under, equal to the envelope producer.
 const SERVICE_NAME: &str = "ratatoskr-channel-digests";
@@ -57,31 +61,28 @@ pub async fn enqueue_schedule_registration(
         return Ok(RegistrationOutcome::Skipped);
     };
     let payload = serde_json::to_value(registration(schedule)?).map_err(|_| RegistrationError)?;
-    let semantic_key = sha256_hex(
-        format!(
-            "{}|{}|{}",
-            schedule.owner_user_id, schedule.cron_expression, schedule.enabled
-        )
-        .as_bytes(),
-    );
     let mut transaction = pool.begin().await.map_err(|_| RegistrationError)?;
-    let latest: Option<(String,)> = sqlx::query_as(
-        "select semantic_key from channel_digests.outbox_messages where subject = 'platform.schedule.registration_requested.v1' order by created_at desc, outbox_id desc limit 1",
+    let latest: Option<serde_json::Value> = sqlx::query_scalar(
+        "select payload->'payload' from channel_digests.outbox where subject = $1 order by position desc limit 1",
     )
+    .bind(format!("cmd.{REGISTRATION_SUBJECT}"))
     .fetch_optional(&mut *transaction)
     .await
     .map_err(|_| RegistrationError)?;
-    if latest.is_some_and(|(key,)| key == semantic_key) {
+    if latest.as_ref() == Some(&payload) {
         return Ok(RegistrationOutcome::Unchanged);
     }
-    sqlx::query(
-        "insert into channel_digests.outbox_messages (outbox_id, subject, semantic_key, owner_id, payload) values ($1, 'platform.schedule.registration_requested.v1', $2, $3, $4) on conflict (subject, semantic_key) do update set outbox_id = excluded.outbox_id, created_at = now(), published_at = null, attempts = 0, next_attempt_at = now(), safe_failure_class = null, payload = excluded.payload",
+    messaging::enqueue(
+        &mut transaction,
+        &OutboxRow {
+            outbox_id: Uuid::now_v7(),
+            subject: REGISTRATION_SUBJECT.to_owned(),
+            owner_id: schedule.owner_user_id,
+            causation_ref: None,
+            created_at: WireTimestamp::now(),
+            payload,
+        },
     )
-    .bind(Uuid::now_v7())
-    .bind(semantic_key)
-    .bind(schedule.owner_user_id)
-    .bind(payload)
-    .execute(&mut *transaction)
     .await
     .map_err(|_| RegistrationError)?;
     transaction.commit().await.map_err(|_| RegistrationError)?;

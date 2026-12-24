@@ -119,11 +119,9 @@ async fn a_scheduled_run_fails_without_a_report() -> TestResult {
     subscribe(&database, subscriber, "deadline_scheduled").await?;
     let occurrence_operation = Uuid::now_v7();
     let occurrence = format!("schedule-occurrence:{}", Uuid::now_v7());
-    let payload = serde_json::to_vec(&json!({"occurrence_ref": occurrence}))?;
     let outcome = DigestCoordinator::new(database.pool().clone())
         .accept_occurrence(&OccurrenceRequest {
             message_id: Uuid::now_v7(),
-            payload: &payload,
             occurrence_key: &occurrence,
             previous_due_at: WINDOW_START,
             due_at: WINDOW_END,
@@ -164,32 +162,25 @@ async fn a_run_whose_failed_report_already_exists_gets_no_second_one() -> TestRe
     let database = fresh_database().await?;
     let owner = Uuid::now_v7();
     let case = Case::accept(&database, owner).await?;
+    let reaper = Reaper::new(database.pool().clone(), DEADLINE);
+    age(database.pool(), case.run).await?;
+    assert_eq!(reaper.reap_once(clock()?).await?, 1);
+    // The run is open again and its report says something else, so a second report would show.
     sqlx::query(
-        "insert into channel_digests.outbox_messages (outbox_id, subject, semantic_key, owner_id, operation_id, payload) values ($1, 'platform.operation.reported.v1', $2, $3, $4, $5)",
+        "update channel_digests.outbox
+            set payload = jsonb_set(payload, '{payload,error,code}', '\"channel_digest.provider_unavailable\"')
+          where payload #>> '{payload,operation_id}' = $1::uuid::text and payload #>> '{payload,status}' = 'failed'",
     )
-    .bind(Uuid::now_v7())
-    .bind(format!("operation:{}:failed", case.operation))
-    .bind(owner)
     .bind(case.operation)
-    .bind(json!({
-        "operation_id": case.operation,
-        "status": "failed",
-        "stage": "acquiring",
-        "error": {
-            "code": "channel_digest.provider_unavailable",
-            "message": "The channel posts could not be read from Telegram.",
-            "retryable": true
-        }
-    }))
     .execute(database.pool())
     .await?;
+    sqlx::query("update channel_digests.digest_runs set state = 'accepted', safe_failure_class = null where run_id = $1")
+        .bind(case.run)
+        .execute(database.pool())
+        .await?;
     age(database.pool(), case.run).await?;
 
-    let reaped = Reaper::new(database.pool().clone(), DEADLINE)
-        .reap_once(clock()?)
-        .await?;
-
-    assert_eq!(reaped, 1);
+    assert_eq!(reaper.reap_once(clock()?).await?, 1);
     assert_eq!(run_state(database.pool(), case.run).await?.0, "failed");
     let reports = raw_reports(database.pool(), case.operation).await?;
     assert_eq!(statuses(&reports), ["queued", "failed"]);
@@ -311,7 +302,7 @@ async fn fresh_database() -> Result<Database, Box<dyn std::error::Error>> {
                   channel_digests.digest_manifests,
                   channel_digests.post_revisions, channel_digests.subscriptions,
                   channel_digests.channels, channel_digests.digest_runs,
-                  channel_digests.inbox_messages, channel_digests.outbox_messages,
+                  channel_digests.inbox, channel_digests.outbox,
                   channel_digests.leases cascade",
     )
     .execute(database.pool())
@@ -400,7 +391,7 @@ async fn run_state(
 
 async fn failed_keys(pool: &sqlx::PgPool, operation: Uuid) -> Result<i64, sqlx::Error> {
     let row: (i64,) = sqlx::query_as(
-        "select count(*) from channel_digests.outbox_messages where subject = 'platform.operation.reported.v1' and semantic_key = $1",
+        "select count(*) from channel_digests.outbox where subject = 'evt.platform.operation.reported.v1' and 'operation:' || (payload #>> '{payload,operation_id}') || ':' || (payload #>> '{payload,status}') = $1",
     )
     .bind(format!("operation:{operation}:failed"))
     .fetch_one(pool)
@@ -410,9 +401,9 @@ async fn failed_keys(pool: &sqlx::PgPool, operation: Uuid) -> Result<i64, sqlx::
 
 async fn raw_reports(pool: &sqlx::PgPool, operation: Uuid) -> Result<Vec<Value>, sqlx::Error> {
     let rows: Vec<(Value,)> = sqlx::query_as(
-        "select payload from channel_digests.outbox_messages
-         where subject = 'platform.operation.reported.v1' and operation_id = $1
-         order by created_at, outbox_id",
+        "select payload->'payload' from channel_digests.outbox
+         where subject = 'evt.platform.operation.reported.v1' and payload #>> '{payload,operation_id}' = $1::uuid::text
+         order by position",
     )
     .bind(operation)
     .fetch_all(pool)

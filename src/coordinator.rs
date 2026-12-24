@@ -2,15 +2,24 @@
 
 use uuid::Uuid;
 
+use crate::bus::{
+    COMPLETED_DURABLE, COMPLETED_SUBJECT, FAILED_DURABLE, FAILED_SUBJECT, SCHEDULE_DURABLE,
+    SCHEDULE_SUBJECT,
+};
+use crate::envelopes::OutboxRow;
+use crate::messaging::{self, Delivery, EnqueueError, ReceivedAs};
 use crate::reports::{self, OperationReportRow, ReportError};
 use crate::{CanonicalManifest, IntakeOutcome};
 use ratatoskr_channel_digest_contracts::{
     ChannelDigestRecapFailureCode, KnowledgeChannelDigestRecapCompleted,
     KnowledgeChannelDigestRecapFailed, KnowledgeChannelDigestRecapRequested, OutputLanguage,
-    sha256_hex,
 };
+use ratatoskr_event_envelope::CommandPayload as _;
+use ratatoskr_identifiers::WireTimestamp;
 use ratatoskr_operation_contracts::OperationStatus;
 use sqlx::PgConnection;
+
+const RECAP_SUBJECT: &str = KnowledgeChannelDigestRecapRequested::COMMAND_TYPE;
 
 /// Safe digest coordination failure.
 #[derive(Debug, thiserror::Error)]
@@ -81,8 +90,6 @@ impl RunFailure {
 pub struct OccurrenceRequest<'a> {
     /// Transport identity of the delivered command.
     pub message_id: Uuid,
-    /// Canonical typed payload bytes, hashed for replay detection.
-    pub payload: &'a [u8],
     /// Stable `schedule-occurrence:<uuid>` reference used as the semantic key.
     pub occurrence_key: &'a str,
     /// Previous grid point, used as the lower fan-out bound.
@@ -120,7 +127,7 @@ impl DigestCoordinator {
         manifest: &CanonicalManifest,
         recap_request: &[u8],
     ) -> Result<IntakeOutcome, CoordinatorError> {
-        let (request, operation_id) = checked_recap_request(manifest, recap_request)?;
+        let request = checked_recap_request(manifest, recap_request)?;
         let owner_id = manifest.owner_id;
         let mut transaction = self
             .pool
@@ -169,17 +176,22 @@ impl DigestCoordinator {
         .execute(&mut *transaction)
         .await
         .map_err(|_| CoordinatorError::Storage)?;
-        sqlx::query(
-            "insert into channel_digests.outbox_messages (outbox_id, subject, semantic_key, owner_id, operation_id, payload) values ($1, 'knowledge.channel_digest_recap.requested.v1', $2, $3, $4, $5)",
+        messaging::enqueue(
+            &mut transaction,
+            &OutboxRow {
+                outbox_id: messaging::derived_id(RECAP_SUBJECT, &manifest.run_id.to_string()),
+                subject: RECAP_SUBJECT.to_owned(),
+                owner_id,
+                causation_ref: None,
+                created_at: WireTimestamp::now(),
+                payload: request,
+            },
         )
-        .bind(Uuid::now_v7())
-        .bind(manifest.run_id.to_string())
-        .bind(owner_id)
-        .bind(operation_id)
-        .bind(request)
-        .execute(&mut *transaction)
         .await
-        .map_err(|_| CoordinatorError::Storage)?;
+        .map_err(|error| match error {
+            EnqueueError::Invalid(_) => CoordinatorError::Invalid,
+            EnqueueError::Storage(_) => CoordinatorError::Storage,
+        })?;
         let changed = sqlx::query(
             "update channel_digests.digest_runs set state = 'waiting_recap', updated_at = now() where run_id = $1 and owner_id = $2 and state in ('accepted', 'acquiring')",
         )
@@ -379,16 +391,16 @@ impl DigestCoordinator {
             .begin()
             .await
             .map_err(|_| CoordinatorError::Storage)?;
-        let inserted: Option<(Uuid,)> = sqlx::query_as(
-            "insert into channel_digests.inbox_messages (message_id, subject, semantic_key, payload_sha256, state) values ($1, 'knowledge.channel_digest_recap.completed.v1', $2, $3, 'processing') on conflict do nothing returning message_id",
-        )
-        .bind(message_id)
-        .bind(&semantic_key)
-        .bind(sha256_hex(completion))
-        .fetch_optional(&mut *transaction)
-        .await
-        .map_err(|_| CoordinatorError::Storage)?;
-        if inserted.is_none() {
+        let delivery = Delivery {
+            durable: COMPLETED_DURABLE,
+            subject: COMPLETED_SUBJECT,
+            message_id,
+            semantic_key: &semantic_key,
+        };
+        let first = messaging::receive(&mut transaction, &delivery, ReceivedAs::Applied)
+            .await
+            .map_err(|_| CoordinatorError::Storage)?;
+        if !first {
             transaction
                 .rollback()
                 .await
@@ -431,13 +443,6 @@ impl DigestCoordinator {
             (fact.coverage.omitted_count, incomplete),
         )
         .await?;
-        sqlx::query(
-            "update channel_digests.inbox_messages set state = 'completed', completed_at = now() where message_id = $1",
-        )
-        .bind(message_id)
-        .execute(&mut *transaction)
-        .await
-        .map_err(|_| CoordinatorError::Storage)?;
         transaction
             .commit()
             .await
@@ -488,16 +493,16 @@ impl DigestCoordinator {
             .begin()
             .await
             .map_err(|_| CoordinatorError::Storage)?;
-        let inserted: Option<(Uuid,)> = sqlx::query_as(
-            "insert into channel_digests.inbox_messages (message_id, subject, semantic_key, payload_sha256, state) values ($1, 'knowledge.channel_digest_recap.failed.v1', $2, $3, 'processing') on conflict do nothing returning message_id",
-        )
-        .bind(message_id)
-        .bind(&semantic_key)
-        .bind(sha256_hex(failure))
-        .fetch_optional(&mut *transaction)
-        .await
-        .map_err(|_| CoordinatorError::Storage)?;
-        if inserted.is_none() {
+        let delivery = Delivery {
+            durable: FAILED_DURABLE,
+            subject: FAILED_SUBJECT,
+            message_id,
+            semantic_key: &semantic_key,
+        };
+        let first = messaging::receive(&mut transaction, &delivery, ReceivedAs::Applied)
+            .await
+            .map_err(|_| CoordinatorError::Storage)?;
+        if !first {
             transaction
                 .rollback()
                 .await
@@ -534,13 +539,6 @@ impl DigestCoordinator {
             (failure_class, retryable),
         )
         .await?;
-        sqlx::query(
-            "update channel_digests.inbox_messages set state = 'completed', completed_at = now() where message_id = $1",
-        )
-        .bind(message_id)
-        .execute(&mut *transaction)
-        .await
-        .map_err(|_| CoordinatorError::Storage)?;
         transaction
             .commit()
             .await
@@ -562,7 +560,6 @@ impl DigestCoordinator {
     ) -> Result<IntakeOutcome, CoordinatorError> {
         let OccurrenceRequest {
             message_id,
-            payload,
             occurrence_key,
             previous_due_at,
             due_at,
@@ -573,22 +570,21 @@ impl DigestCoordinator {
         if !occurrence_key.starts_with("schedule-occurrence:") {
             return Err(CoordinatorError::Invalid);
         }
-        let payload_sha256 = sha256_hex(payload);
         let mut transaction = self
             .pool
             .begin()
             .await
             .map_err(|_| CoordinatorError::Storage)?;
-        let inserted: Option<(Uuid,)> = sqlx::query_as(
-            "insert into channel_digests.inbox_messages (message_id, subject, semantic_key, payload_sha256, state) values ($1, 'channel_digest.schedule.occurrence_requested.v1', $2, $3, 'processing') on conflict do nothing returning message_id",
-        )
-        .bind(message_id)
-        .bind(occurrence_key)
-        .bind(payload_sha256)
-        .fetch_optional(&mut *transaction)
-        .await
-        .map_err(|_| CoordinatorError::Storage)?;
-        if inserted.is_none() {
+        let delivery = Delivery {
+            durable: SCHEDULE_DURABLE,
+            subject: SCHEDULE_SUBJECT,
+            message_id,
+            semantic_key: occurrence_key,
+        };
+        let first = messaging::receive(&mut transaction, &delivery, ReceivedAs::Applied)
+            .await
+            .map_err(|_| CoordinatorError::Storage)?;
+        if !first {
             transaction
                 .rollback()
                 .await
@@ -612,13 +608,6 @@ impl DigestCoordinator {
         .caused_by(format!("command:{message_id}"))
         .enqueue(&mut transaction)
         .await?;
-        sqlx::query(
-            "update channel_digests.inbox_messages set state = 'completed', completed_at = now() where message_id = $1",
-        )
-        .bind(message_id)
-        .execute(&mut *transaction)
-        .await
-        .map_err(|_| CoordinatorError::Storage)?;
         transaction
             .commit()
             .await
@@ -692,7 +681,7 @@ fn classify_failure(code: ChannelDigestRecapFailureCode) -> (&'static str, bool)
 fn checked_recap_request(
     manifest: &CanonicalManifest,
     raw: &[u8],
-) -> Result<(serde_json::Value, Uuid), CoordinatorError> {
+) -> Result<serde_json::Value, CoordinatorError> {
     let request: KnowledgeChannelDigestRecapRequested =
         serde_json::from_slice(raw).map_err(|_| CoordinatorError::Invalid)?;
     request
@@ -724,7 +713,7 @@ fn checked_recap_request(
             .and_then(serde_json::Value::as_u64)
             == u64::try_from(manifest.channel_count).ok();
     if consistent {
-        Ok((value, request.operation_id.0))
+        Ok(value)
     } else {
         Err(CoordinatorError::Invalid)
     }

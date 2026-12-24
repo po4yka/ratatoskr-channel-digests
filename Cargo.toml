@@ -34,6 +34,7 @@ ratatoskr-event-envelope = { git = "https://github.com/po4yka/ratatoskr-contract
 ratatoskr-identifiers = { git = "https://github.com/po4yka/ratatoskr-contracts.git", rev = "3f09d3dba65ec74a8ed434bce2c76ffdbeb46c34" }
 ratatoskr-notification-contracts = { git = "https://github.com/po4yka/ratatoskr-contracts.git", rev = "3f09d3dba65ec74a8ed434bce2c76ffdbeb46c34" }
 ratatoskr-operation-contracts = { git = "https://github.com/po4yka/ratatoskr-contracts.git", rev = "3f09d3dba65ec74a8ed434bce2c76ffdbeb46c34" }
+ratatoskr-service-runtime = { git = "https://github.com/po4yka/ratatoskr-contracts.git", rev = "3f09d3dba65ec74a8ed434bce2c76ffdbeb46c34" }
 # No TLS feature, on purpose: the only HTTP client talks plain HTTP to a loopback service, and
 # `src/config.rs` refuses any other address. A future non-loopback client must add TLS with
 # compiled-in roots.
@@ -44,10 +45,11 @@ sha2 = "0.11.3"
 sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "tls-rustls-aws-lc-rs", "postgres", "json", "uuid"] }
 thiserror = "2.0.22"
 tokio = { version = "1.55.0", features = ["fs", "io-util", "macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
+tokio-util = "0.7.20"
 tower = { version = "0.5.3", features = ["util"] }
 tracing = "0.1.45"
 tracing-subscriber = { version = "0.3.24", default-features = false, features = ["ansi", "env-filter", "fmt", "json", "registry"] }
-uuid = { version = "1.30.0", features = ["serde", "v7"] }
+uuid = { version = "1.30.0", features = ["serde", "v5", "v7"] }
 
 [dependencies]
 async-nats.workspace = true
@@ -65,6 +67,7 @@ ratatoskr-event-envelope.workspace = true
 ratatoskr-identifiers.workspace = true
 ratatoskr-notification-contracts.workspace = true
 ratatoskr-operation-contracts.workspace = true
+ratatoskr-service-runtime.workspace = true
 reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -72,6 +75,7 @@ sha2.workspace = true
 sqlx.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
+tokio-util.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 uuid.workspace = true

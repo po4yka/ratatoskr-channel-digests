@@ -36,7 +36,7 @@ async fn typed_commands_are_deduplicated_and_atomic() -> Result<(), Box<dyn std:
     );
 
     let counts: (i64, i64, i64) = sqlx::query_as(
-        "select (select count(*) from channel_digests.inbox_messages where semantic_key = $1), (select count(*) from channel_digests.outbox_messages where semantic_key = $3), (select count(*) from channel_digests.subscriptions where owner_id = $2)",
+        "select (select count(*) from channel_digests.inbox where semantic_key = $1), (select count(*) from channel_digests.outbox where 'operation:' || (payload #>> '{payload,operation_id}') || ':' || (payload #>> '{payload,status}') = $3), (select count(*) from channel_digests.subscriptions where owner_id = $2)",
     )
     .bind(&semantic)
     .bind(owner)
@@ -67,9 +67,9 @@ async fn typed_commands_are_deduplicated_and_atomic() -> Result<(), Box<dyn std:
         IntakeOutcome::Applied
     );
     let rejected: (i64, i64, i64) = sqlx::query_as(
-        "select (select count(*) from channel_digests.outbox_messages where semantic_key = $1 and payload->'error'->>'code' = 'channel_digest.command_invalid' and payload::text not like '%must-not-pass%'),
+        "select (select count(*) from channel_digests.outbox where 'operation:' || (payload #>> '{payload,operation_id}') || ':' || (payload #>> '{payload,status}') = $1 and payload #> '{payload,error}'->>'code' = 'channel_digest.command_invalid' and payload::text not like '%must-not-pass%'),
                 (select count(*) from channel_digests.subscriptions where owner_id = $2),
-                (select count(*) from channel_digests.inbox_messages where state = 'failed' and safe_failure_class = 'command_invalid' and semantic_key like 'telegram.subscribe.%')",
+                (select count(*) from channel_digests.inbox where outcome = 'rejected' and semantic_key like 'telegram.subscribe.%')",
     )
     .bind(format!("operation:{rejected_operation}:failed"))
     .bind(owner)

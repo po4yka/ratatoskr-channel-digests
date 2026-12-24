@@ -81,12 +81,6 @@ pub struct Limits {
     pub page_size: usize,
     /// Maximum selected source revisions.
     pub source_count: usize,
-    /// Maximum active/source channels.
-    pub channel_count: usize,
-    /// Maximum normalized bytes per source revision.
-    pub source_bytes: usize,
-    /// Maximum attempts for retryable execution.
-    pub retry_attempts: u32,
     /// Graceful shutdown bound.
     pub shutdown_timeout_ms: u64,
     /// Seconds a run may stay non-terminal before the reaper fails it.
@@ -340,9 +334,6 @@ impl Builder {
                 request_bytes: 262_144,
                 page_size: 100,
                 source_count: 100,
-                channel_count: 20,
-                source_bytes: 16_384,
-                retry_attempts: 3,
                 shutdown_timeout_ms: 120_000,
                 run_deadline_seconds: 1_800,
             },
@@ -446,15 +437,6 @@ impl Builder {
             }
             "RATATOSKR__LIMITS__SOURCE_COUNT" => {
                 self.limits.source_count = parse_range(key, value, &1, &100)?;
-            }
-            "RATATOSKR__LIMITS__CHANNEL_COUNT" => {
-                self.limits.channel_count = parse_range(key, value, &1, &20)?;
-            }
-            "RATATOSKR__LIMITS__SOURCE_BYTES" => {
-                self.limits.source_bytes = parse_range(key, value, &1, &16_384)?;
-            }
-            "RATATOSKR__LIMITS__RETRY_ATTEMPTS" => {
-                self.limits.retry_attempts = parse_range(key, value, &1, &10)?;
             }
             "RATATOSKR__LIMITS__RUN_DEADLINE_SECONDS" => {
                 self.limits.run_deadline_seconds = parse_range(key, value, &60, &86_400)?;

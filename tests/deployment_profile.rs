@@ -236,3 +236,73 @@ fn the_role_file_creates_the_role_the_examples_name() -> TestResult {
     }
     Ok(())
 }
+
+/// The value of the only line `key=` of a unit.
+fn directive<'a>(unit: &'a str, key: &str) -> Result<&'a str, Box<dyn std::error::Error>> {
+    let mut values = unit
+        .lines()
+        .filter_map(|line| line.strip_prefix(key)?.strip_prefix('='));
+    match (values.next(), values.next()) {
+        (Some(value), None) => Ok(value),
+        _ => Err(format!("the unit must hold exactly one {key}=").into()),
+    }
+}
+
+#[test]
+fn each_role_has_a_unit_that_starts_its_binary_with_its_example() -> TestResult {
+    let root = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR")?);
+    for (role, user, example_name) in [
+        ("api", "ratatoskr-channel-digests-api", "api.conf.example"),
+        ("worker", "ratatoskr-channel-digests", "worker.conf.example"),
+    ] {
+        let name = format!("ratatoskr-channel-digests-{role}");
+        let unit = std::fs::read_to_string(root.join(format!("deploy/systemd/{name}.service")))?;
+        let users = std::fs::read_to_string(root.join(format!("deploy/sysusers.d/{name}.conf")))?;
+        let binary = format!("/usr/local/bin/{name}");
+        assert_eq!(directive(&unit, "ExecStart")?, binary);
+        assert_eq!(
+            directive(&unit, "ExecStartPre")?,
+            format!("{binary} check-config")
+        );
+        assert!(user.len() <= 31, "systemd-sysusers refuses a longer name");
+        assert_eq!(directive(&unit, "User")?, user);
+        assert_eq!(directive(&unit, "Group")?, user);
+        assert!(
+            users
+                .lines()
+                .any(|line| line.starts_with("u ") && line.split_whitespace().nth(1) == Some(user)),
+            "{name}: sysusers.d creates the user of the unit"
+        );
+        let environment = directive(&unit, "EnvironmentFile")?;
+        let example_text = std::fs::read_to_string(root.join("deploy/systemd").join(example_name))?;
+        assert!(
+            example_text.starts_with(&format!("# {environment} -- root:{user} 0640\n")),
+            "{example_name} is installed where the unit reads it"
+        );
+        let stop: u64 = directive(&unit, "TimeoutStopSec")?
+            .strip_suffix('s')
+            .ok_or("TimeoutStopSec is in seconds")?
+            .parse()?;
+        assert!(
+            stop > 130,
+            "systemd waits longer than the longest accepted LIMITS__SHUTDOWN_TIMEOUT_MS"
+        );
+        for (key, secret_path) in example(example_name)? {
+            if key.ends_with("SEED_PATH") || key.ends_with("_FILE") {
+                assert!(
+                    directive(&unit, "ReadOnlyPaths")?
+                        .split_whitespace()
+                        .any(|path| path == secret_path),
+                    "{name}: {secret_path} is read-only for the unit"
+                );
+            }
+        }
+    }
+    let api =
+        std::fs::read_to_string(root.join("deploy/systemd/ratatoskr-channel-digests-api.service"))?;
+    assert!(
+        directive(&api, "InaccessiblePaths")?.contains("/etc/ratatoskr/secrets"),
+        "the API role cannot open the session files"
+    );
+    Ok(())
+}

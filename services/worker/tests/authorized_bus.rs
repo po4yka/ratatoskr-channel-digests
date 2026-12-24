@@ -4,7 +4,7 @@
 //! `deploy/nats/identity.conf` is rendered with a generated nkey into the `authorization` block of a
 //! real `nats-server`. Edge's part is played by an admin identity that provisions both streams and the
 //! durables the table of S04 gives this service. The worker's own connect helper, consumer
-//! verification and outbox publish path then run as the channel-digests identity. A denied publish is
+//! specifications and envelopes then run with the consumers and the publisher of the service runtime as the channel-digests identity. A denied publish is
 //! never reported to a client (the server log says `Publish Violation`), so every refusal is observed
 //! as a missing acknowledgement or a request that is never answered, next to a control that the same
 //! operation succeeds for the admin identity.
@@ -19,11 +19,13 @@ use async_nats::jetstream::consumer::{AckPolicy, pull};
 use async_nats::jetstream::context::ContextBuilder;
 use async_nats::jetstream::{self, stream};
 use futures_util::StreamExt as _;
-use ratatoskr_channel_digests::{
-    OutboxRow, connect, publish_message, verify_consumers, wrap_outbox_row,
-};
+use ratatoskr_channel_digests::{OutboxRow, connect, consumer_specs, wrap_outbox_row};
 use ratatoskr_identifiers::WireTimestamp;
+use ratatoskr_service_runtime::{
+    Disposition, Incoming, NatsPublisher, Processor, Publisher as _, Readiness, Supervisor,
+};
 use serde_json::json;
+use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -149,42 +151,11 @@ async fn channel_digests_identity_gets_exactly_its_grants_on_an_authorized_broke
 
     // The worker's own connect helper, as the channel-digests identity.
     let client = connect(&url, Some(&seed_path)).await?;
-    let context = jetstream::new(client.clone());
-    verify_consumers(&context)
-        .await
-        .map_err(|error| format!("all five durables must verify: {error}"))?;
+    // Every durable verifies, and one command is delivered and acknowledged.
+    read_every_durable(&client, &admin_context).await?;
 
-    // One command is pulled and acknowledged through the granted subjects.
-    admin_context
-        .publish("cmd.channel_digest.run.requested.v1", "{}".into())
-        .await?
-        .await?;
-    let runs: jetstream::consumer::PullConsumer = context
-        .get_consumer_from_stream("ratatoskr_channel_digest_runs", COMMANDS)
-        .await?;
-    let mut batch = runs
-        .fetch()
-        .max_messages(1)
-        .expires(Duration::from_secs(5))
-        .messages()
-        .await?;
-    let delivered = batch
-        .next()
-        .await
-        .ok_or("no command was delivered")?
-        .map_err(|error| error.to_string())?;
-    delivered
-        .double_ack()
-        .await
-        .map_err(|error| format!("the acknowledgement must be granted: {error}"))?;
-
-    // The four subjects the outbox publishes, through the worker's own wrapping and publish path.
-    for row in outbox_rows()? {
-        let message = wrap_outbox_row(&row)?;
-        publish_message(&context, &message)
-            .await
-            .map_err(|error| format!("{} must be granted: {error}", message.subject))?;
-    }
+    // The four subjects the outbox publishes, through the worker's own wrapping and the relay's publisher.
+    publish_every_subject(&client).await?;
 
     // Refusals, each next to a control that the admin identity may do the same.
     let quick = ContextBuilder::new()
@@ -241,9 +212,6 @@ async fn the_worker_completes_jetstream_requests_under_its_inbox_prefix() -> Tes
     // worker's own connection function must stay inside the one prefix the broker grants it.
     let client = connect(&url, Some(&seed_path)).await?;
     let context = jetstream::new(client.clone());
-    verify_consumers(&context)
-        .await
-        .map_err(|error| format!("all five durables must verify under the prefix: {error}"))?;
     let runs: jetstream::consumer::PullConsumer = context
         .get_consumer_from_stream("ratatoskr_channel_digest_runs", COMMANDS)
         .await?;
@@ -265,12 +233,7 @@ async fn the_worker_completes_jetstream_requests_under_its_inbox_prefix() -> Tes
         .double_ack()
         .await
         .map_err(|error| format!("the acknowledgement must complete: {error}"))?;
-    for row in outbox_rows()? {
-        let message = wrap_outbox_row(&row)?;
-        publish_message(&context, &message)
-            .await
-            .map_err(|error| format!("{} must be acknowledged: {error}", message.subject))?;
-    }
+    publish_every_subject(&client).await?;
 
     // The grant is the prefix alone: the shared namespace and a neighbour's prefix stay silent,
     // next to a control that the same messages reach the prefix this identity owns.
@@ -298,6 +261,77 @@ async fn the_worker_completes_jetstream_requests_under_its_inbox_prefix() -> Tes
         );
     }
     drop(broker);
+    Ok(())
+}
+
+/// Accepts every message and counts it.
+struct Counter(tokio::sync::mpsc::UnboundedSender<String>);
+
+impl Processor for Counter {
+    fn process(&self, message: &Incoming) -> impl Future<Output = Disposition> + Send {
+        let _sent = self.0.send(message.subject.clone());
+        std::future::ready(Disposition::Done)
+    }
+}
+
+/// Reads the five durables with the consumers of the runtime, until each is ready and one command
+/// was delivered. The durable has nothing left to acknowledge at the end.
+async fn read_every_durable(client: &async_nats::Client, admin: &jetstream::Context) -> TestResult {
+    let readiness = Readiness::new();
+    let mut tasks = Supervisor::new(readiness.clone(), CancellationToken::new());
+    let (sender, mut delivered) = tokio::sync::mpsc::unbounded_channel();
+    for spec in consumer_specs() {
+        tasks.spawn_consumer(client.clone(), spec, Counter(sender.clone()));
+    }
+    let ready = tokio::time::timeout(Duration::from_secs(5), async {
+        while !readiness.is_ready() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+    if ready.is_err() {
+        return Err(format!(
+            "all five durables must verify: {:?}",
+            readiness.components()
+        )
+        .into());
+    }
+    admin
+        .publish("cmd.channel_digest.run.requested.v1", "{}".into())
+        .await?
+        .await?;
+    let subject = tokio::time::timeout(Duration::from_secs(5), delivered.recv()).await?;
+    assert_eq!(
+        subject.as_deref(),
+        Some("cmd.channel_digest.run.requested.v1")
+    );
+    tasks.drain(Duration::from_secs(5)).await?;
+    let runs: jetstream::consumer::PullConsumer = admin
+        .get_consumer_from_stream("ratatoskr_channel_digest_runs", COMMANDS)
+        .await?;
+    let info = runs.get_info().await?;
+    assert_eq!(
+        (info.num_ack_pending, info.num_pending),
+        (0, 0),
+        "the acknowledgement must be granted"
+    );
+    Ok(())
+}
+
+/// Publishes one envelope on each subject of the outbox.
+async fn publish_every_subject(client: &async_nats::Client) -> TestResult {
+    let publisher = NatsPublisher::new(client.clone());
+    for row in outbox_rows()? {
+        let message = wrap_outbox_row(&row)?;
+        publisher
+            .publish(
+                &message.subject,
+                &message.message_id.to_string(),
+                serde_json::to_vec(&message.payload)?,
+            )
+            .await
+            .map_err(|error| format!("{} must be granted: {error}", message.subject))?;
+    }
     Ok(())
 }
 
@@ -339,11 +373,10 @@ fn outbox_rows() -> Result<Vec<OutboxRow>, Box<dyn std::error::Error>> {
     let owner = Uuid::now_v7();
     let operation = Uuid::now_v7();
     let created_at = WireTimestamp::parse("2026-08-29T10:00:00Z")?;
-    let row = |subject: &str, operation_id, payload| OutboxRow {
+    let row = |subject: &str, payload| OutboxRow {
         outbox_id: Uuid::now_v7(),
         subject: subject.to_owned(),
         owner_id: owner,
-        operation_id,
         causation_ref: None,
         created_at,
         payload,
@@ -351,7 +384,6 @@ fn outbox_rows() -> Result<Vec<OutboxRow>, Box<dyn std::error::Error>> {
     Ok(vec![
         row(
             "knowledge.channel_digest_recap.requested.v1",
-            Some(operation),
             json!({
                 "operation_id": operation,
                 "owner": format!("user:{owner}"),
@@ -368,12 +400,10 @@ fn outbox_rows() -> Result<Vec<OutboxRow>, Box<dyn std::error::Error>> {
         ),
         row(
             "platform.operation.reported.v1",
-            Some(operation),
             json!({"operation_id": operation, "status": "succeeded", "stage": "applied"}),
         ),
         row(
             "platform.notification.raised.v1",
-            None,
             json!({
                 "notification_id": Uuid::now_v7(),
                 "class_registry_version": 1,
@@ -384,7 +414,6 @@ fn outbox_rows() -> Result<Vec<OutboxRow>, Box<dyn std::error::Error>> {
         ),
         row(
             "platform.schedule.registration_requested.v1",
-            None,
             json!({
                 "service_name": "ratatoskr-channel-digests",
                 "name": "daily-digest",

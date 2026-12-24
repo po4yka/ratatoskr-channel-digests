@@ -50,12 +50,12 @@ Remove the old Knowledge credential only after an authorized Channel Digests res
 
 ## Logging
 
-Both processes install a log subscriber first thing after the configuration loads, so the warnings described in this guide reach the operator (`journalctl -u` under systemd). Events go to standard output. Both roles accept, and `check-config` validates:
+Both processes install a log subscriber first thing after the configuration loads, so the warnings described in this guide reach the operator. Events go to standard output, which the shipped units append to `/mnt/nvme/ratatoskr/logs/channel-digests-api.log` and `channel-digests-worker.log`. Both roles accept, and `check-config` validates:
 
 - `RATATOSKR__TELEMETRY__LOG_FORMAT` - `json` (the default, one JSON object per line) or `pretty`;
 - `RATATOSKR__TELEMETRY__LOG_FILTER` - a `tracing_subscriber::EnvFilter` directive string, default `info,hyper=warn,h2=warn,sqlx=warn`. A value that does not parse is refused at load with the key named and the value not echoed.
 
-Events carry safe classes and counts only (`provider_unavailable`, `provider_reauth_required`, `bus_unavailable`, `deadline_exceeded`, `run_execution_unavailable`, `schedule_owner_absent`); no post body, channel name, token or session byte is a field. A worker that cannot reach Telegram logs, once a second, a WARN event with `"class":"provider_unavailable"`, and recovers by itself. A worker whose session Telegram refuses logs one ERROR event with `"class":"provider_reauth_required"` and stops calling Telegram, see [Session provisioning and reauthorization](#session-provisioning-and-reauthorization). Filter on the `class` field rather than the text.
+Events carry safe classes and counts only (`provider_unavailable`, `provider_reauth_required`, `deadline_exceeded`, `run_execution_unavailable`, `schedule_owner_absent`); no post body, channel name, token or session byte is a field. A worker that cannot reach Telegram logs, once a second, a WARN event with `"class":"provider_unavailable"`, and recovers by itself. A worker whose session Telegram refuses logs one ERROR event with `"class":"provider_reauth_required"` and stops calling Telegram, see [Session provisioning and reauthorization](#session-provisioning-and-reauthorization). Filter on the `class` field rather than the text. The relay, the consumers and the supervisor of `ratatoskr-service-runtime` log without a `class`; their events name the `task` or the `durable` and the `error`.
 
 ## Bus credential
 
@@ -86,10 +86,11 @@ At start the worker queues one `platform.schedule.registration_requested.v1` com
 - `RATATOSKR__SCHEDULE__OUTPUT_LANGUAGE` - `ru` or `en`, default `ru`: the recap language of every
   run an occurrence creates. It does not change the registration sent to Platform.
 
-Setting the cron, enabled or language key without an owner is a configuration error. The outbox semantic key
-is the SHA-256 of owner, cron and enabled, so an unchanged configuration is queued once, a changed one
-registers again, and returning to an earlier configuration registers it again. Platform upserts on
-`(service_name, name)` and the producer must be an allowlisted registrar
+Setting the cron, enabled or language key without an owner is a configuration error. The worker
+compares the configuration with the last registration in the outbox: an unchanged one queues nothing, a
+changed one registers again, and so does the return to an earlier one. The outbox keeps a published
+message for 7 days, so a later start registers the same again. Platform upserts on
+`(service_name, name)`, so that changes nothing, and the producer must be an allowlisted registrar
 (`ALLOWED_REGISTRARS` includes `ratatoskr-channel-digests`).
 
 ## Incomplete acquisition
@@ -126,8 +127,26 @@ rather than the Knowledge retry budget if recaps legitimately take longer.
 A run or subscription command that fails validation but names its operation and owner is reported as
 a failed operation with `channel_digest.command_invalid` and acknowledged, so Platform shows the
 failure instead of waiting for its own stale reaper. Inspect them with
-`select subject,safe_failure_class from channel_digests.inbox_messages where safe_failure_class = 'command_invalid'`.
+`select subject,message_id,consumed_at from channel_digests.inbox where outcome = 'rejected'`; the reason is
+the error code of the `failed` report with the causation `command:<message_id>`. The inbox keeps a row
+for 8 days.
 A command that cannot be attributed is terminated and appears only as a bus redelivery counter.
+
+## Units
+
+`deploy/systemd/` has one unit for each role, and `deploy/sysusers.d/` the user that it runs as. Install the
+units in `/etc/systemd/system`, the users in `/usr/lib/sysusers.d` and the binaries in `/usr/local/bin`, then
+run `systemd-sysusers` and `systemctl daemon-reload`. Both units are part of `ratatoskr.target`, which Platform
+owns, and run `check-config` before each start.
+
+| Role | User | Files that must exist |
+| --- | --- | --- |
+| `ratatoskr-channel-digests-api` | `ratatoskr-channel-digests-api` | `/etc/ratatoskr/channel-digests-api.conf` |
+| `ratatoskr-channel-digests-worker` | `ratatoskr-channel-digests` | `/etc/ratatoskr/channel-digests-worker.conf`, `/etc/ratatoskr/channel-digests.nkey`, and in `/etc/ratatoskr/secrets` `channel-digests-session.enc` and `channel-digests-session.key` |
+
+The worker's user is shorter than the name of its unit, because `systemd-sysusers` refuses a name of more than
+31 characters. It must own the nkey seed and both session files with mode `0600`, and must be able to enter
+`/etc/ratatoskr/secrets`. No live host has started these units yet.
 
 ## Shipped examples
 
@@ -152,7 +171,7 @@ install -d -m 0700 /run/ratatoskr-channel-digests-rotation
 install -m 0600 session.enc /run/ratatoskr-channel-digests-rotation/session.enc
 install -m 0600 session.key /run/ratatoskr-channel-digests-rotation/session.key
 systemctl show ratatoskr-channel-digests-worker -p User -p Group
-sudo -u ratatoskr-channel-digests /opt/ratatoskr/bin/ratatoskr-channel-digests-worker check-config
+sudo -u ratatoskr-channel-digests /usr/local/bin/ratatoskr-channel-digests-worker check-config
 ```
 
 The two `install` commands are staging examples: substitute only explicit operator-owned source
@@ -176,15 +195,15 @@ A stuck run is failed by the deadline reaper; read-only inspection of runs and r
 psql "$CHANNEL_DIGEST_DATABASE_URL" -v ON_ERROR_STOP=1 -c \
   "select run_id,state,updated_at,safe_failure_class from channel_digests.digest_runs where state not in ('completed','partial','failed') order by updated_at limit 100"
 psql "$CHANNEL_DIGEST_DATABASE_URL" -v ON_ERROR_STOP=1 -c \
-  "select subject,state,received_at,completed_at,safe_failure_class from channel_digests.inbox_messages where state <> 'completed' order by received_at limit 100"
+  "select consumer,subject,semantic_key,outcome,consumed_at from channel_digests.inbox where outcome <> 'applied' order by consumed_at limit 100"
 psql "$CHANNEL_DIGEST_DATABASE_URL" -v ON_ERROR_STOP=1 -c \
-  "select subject,attempts,next_attempt_at,safe_failure_class from channel_digests.outbox_messages where published_at is null order by next_attempt_at limit 100"
+  "select subject,message_id,attempt_count,next_attempt_at,last_error,undeliverable_at from channel_digests.outbox where published_at is null order by position limit 100"
 psql "$CHANNEL_DIGEST_DATABASE_URL" -v ON_ERROR_STOP=1 -c \
   "select resource_kind,resource_id,expires_at,checkpoint from channel_digests.leases order by expires_at limit 100"
 ```
 
 Restarting after a page boundary reuses immutable revision keys, the persisted cursor, the run
-natural key, and outbox semantic identity. Do not delete inbox/outbox/run rows to force progress.
+natural key, and the message ids of the outbox. Do not delete inbox/outbox/run rows to force progress.
 Disable the Platform-owned schedule first if repeated occurrences would amplify an outage.
 
 ## Health and shutdown
@@ -193,9 +212,12 @@ The API domain listener answers `GET /ready` behind the service bearer alone (`2
 answers, `503` otherwise); this is the probe Platform and Knowledge use. The API operator listener is
 `127.0.0.1:9469`; worker is `127.0.0.1:9470`. `/live` reports process
 liveness and `/ready` reports dependency readiness; both send `Cache-Control: no-store`. A `503` of the
-operator listener names each reason as a line `<component>: <reason>`: `bus: disconnected`,
-`provider: unavailable`, `provider: reauth_required` or `process: draining`. `SIGTERM`
-immediately removes readiness and drains listeners within the configured bound.
+operator listener names each reason as a line `<component>: <reason>`, for example `bus: disconnected`,
+`provider: reauth_required`, `outbox: publish_failed` or a durable with `restarting`; the
+[spec](specs/channel-digest-service.md#processes) lists all of them. A durable that stays at `restarting` is
+absent or differs from its specification, and the log names it. A value of
+`channel_digests_outbox_undeliverable` above zero on `/metrics` is lost work: find the row with the outbox
+query above. `SIGTERM` immediately removes readiness and drains listeners within the configured bound.
 
 Dry-run service and schedule actions before writes:
 
