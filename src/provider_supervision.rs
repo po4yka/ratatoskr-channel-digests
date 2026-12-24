@@ -158,14 +158,16 @@ impl<P> SessionWatch<P> {
         self.refused.load(Ordering::Acquire)
     }
 
-    async fn call<T: Send>(
-        &self,
-        call: impl Future<Output = Result<T, ProviderError>> + Send,
-    ) -> Result<T, ProviderError> {
+    /// Refuses a call before it is made when the session is already refused.
+    fn admit(&self) -> Result<(), ProviderError> {
         if self.is_refused() {
-            return Err(ProviderError::ReauthorizationRequired);
+            Err(ProviderError::ReauthorizationRequired)
+        } else {
+            Ok(())
         }
-        let answer = call.await;
+    }
+
+    fn observe<T>(&self, answer: Result<T, ProviderError>) -> Result<T, ProviderError> {
         if matches!(answer, Err(ProviderError::ReauthorizationRequired)) {
             self.refused.store(true, Ordering::Release);
         }
@@ -180,8 +182,8 @@ impl<P: PublicChannelProvider + Sync> PublicChannelProvider for SessionWatch<P> 
         &self,
         username: &PublicChannelUsername,
     ) -> Result<Self::Channel, ProviderError> {
-        self.call(self.provider.resolve_public_channel(username))
-            .await
+        self.admit()?;
+        self.observe(self.provider.resolve_public_channel(username).await)
     }
 
     async fn fetch_public_posts(
@@ -190,11 +192,12 @@ impl<P: PublicChannelProvider + Sync> PublicChannelProvider for SessionWatch<P> 
         before_message_id: Option<i64>,
         limit: usize,
     ) -> Result<ProviderPage, ProviderError> {
-        self.call(
+        self.admit()?;
+        self.observe(
             self.provider
-                .fetch_public_posts(channel, before_message_id, limit),
+                .fetch_public_posts(channel, before_message_id, limit)
+                .await,
         )
-        .await
     }
 }
 
