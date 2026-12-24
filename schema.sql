@@ -1,10 +1,9 @@
 create schema if not exists channel_digests;
 
+-- The last answer of Telegram about the session. A network failure is no answer and is not stored.
 create table if not exists channel_digests.provider_status (
     singleton boolean primary key default true check (singleton),
-    state text not null check (state in ('ready', 'unavailable', 'reauth_required')),
-    safe_reason text,
-    retry_after timestamptz,
+    state text not null check (state in ('ready', 'reauth_required')),
     updated_at timestamptz not null default now()
 );
 
@@ -302,6 +301,7 @@ create table if not exists channel_digests.outbox_messages (
     outbox_id uuid primary key,
     subject text not null check (subject in (
         'knowledge.channel_digest_recap.requested.v1',
+        'platform.notification.raised.v1',
         'platform.operation.reported.v1',
         'platform.schedule.registration_requested.v1'
     )),

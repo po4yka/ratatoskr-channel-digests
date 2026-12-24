@@ -46,11 +46,38 @@ Tests: `tests/config.rs`, `tests/deployment_profile.rs`.
 ## Telegram access
 
 - Only the worker reads the session. The ciphertext and its key are separate files, and each must be a regular file that only its owner can read.
-- With an absent, damaged, unauthentic or too open file the worker does not start. With a session that Telegram refuses at the connection it stays unready. Neither case calls the provider for a channel or logs a byte or a path.
+- With an absent, damaged, unauthentic or too open file the worker does not start. It logs no byte and no path.
 - A locator must be a public username: 5 to 32 lowercase letters, digits or underscores, starting with a letter. An invite link, a message link or a numeric id is refused as an invalid channel before any provider call. A user, a group or a community behind a username is refused too.
 - The provider interface can resolve a public channel and read its posts. It has no function for a private channel, a group, a dialog or an invite, and none to join or leave.
 
 Tests: `services/worker/tests/session.rs`, `tests/provider_policy.rs`.
+
+### Connection and refused session
+
+The worker keeps one connection and reads runs on it once a second. `/ready` of the worker names what is down.
+
+| Answer | Connection | `/ready` holds | Log |
+|---|---|---|---|
+| Telegram accepts the session | runs are executed | no line for the provider | none |
+| no answer, a time limit of 5 seconds, or another error | tried again after 1 second, without an end | `provider: unavailable` | WARN `provider_unavailable` for each attempt |
+| Telegram refuses the session | none until the worker starts again | `provider: reauth_required` | ERROR `provider_reauth_required`, once |
+
+- A refused session is an answer with the code 401, the error `AUTH_KEY_DUPLICATED`, or a decrypted session that the worker cannot decode.
+- When a call of a run gets such an answer, the worker sends no other call on that connection. It connects once more after 1 second, and the answer to that connection decides. The run ends as with unavailable channels.
+- A session that ends while no run needs Telegram is noticed at the next run or restart. The worker does not ask in between.
+- While the session is refused, runs stay `accepted` until the deadline. A run that still waits is executed after a restart with a working session.
+- The worker takes up a new session only at its start.
+
+Tests: `tests/provider_session.rs`, `services/worker/tests/boot.rs`.
+
+### Notification
+
+- The first refusal after a working session stores `reauth_required` in `provider_status` and queues the notifications in the same transaction. A restart, a further refusal or a network failure in between queues no other one. When a connection works, `ready` is stored, and the next refusal notifies again.
+- The recipient is each owner with an active subscription: one notification each, also when several owners subscribe to one channel. All of them get the same text, although only the person who runs the worker can replace the session. Without an active subscription the state is stored and nobody is notified, also not later.
+- It is a `platform.notification.raised.v1` of the class `operation_failed` without an operation. The text says that no new digest is made and what to do: create a new session, replace the two session files and restart the worker.
+- A scheduled run that fails for this reason adds no message. An on-demand run reports its failure as always, and Platform notifies the user who started it.
+
+Tests: `tests/provider_session.rs`, `src/envelopes.rs`.
 
 ## Subscriptions
 
@@ -94,7 +121,7 @@ Tests: `tests/run_deadline.rs`.
 
 ### Schedule registration
 
-At start the worker queues one registration for the configured owner, cron and enablement. An unchanged configuration queues nothing. Without an owner nothing is registered. The service never sends a Telegram delivery event.
+At start the worker queues one registration for the configured owner, cron and enablement. An unchanged configuration queues nothing. Without an owner nothing is registered. The service never sends a Telegram message itself.
 
 Tests: `tests/registration.rs`.
 
@@ -165,7 +192,7 @@ Tests: `tests/operation_reports.rs`, `tests/incomplete_acquisition.rs`.
 
 ## Bus
 
-- Messages are contract `CommandEnvelope` and `EventEnvelope` values with the operation as correlation and the owner as tenant. A schedule registration has its own command as correlation. `Nats-Msg-Id` is the id of the outbox row, so a repeated publication is identical.
+- Messages are contract `CommandEnvelope` and `EventEnvelope` values with the operation as correlation and the owner as tenant. A schedule registration has its own command as correlation, and a notification its own event. `Nats-Msg-Id` is the id of the outbox row, so a repeated publication is identical.
 - The worker connects with the seed named by `RATATOSKR__BUS__NKEY_SEED_PATH` when it is set. Its inbox prefix is `_INBOX_channel_digests`, and `deploy/nats/identity.conf` lets this identity subscribe to exactly `_INBOX_channel_digests.>`.
 - It uses five durable pull consumers, one of them for schedule occurrences. It checks them and never creates them. The worker is unready while one is absent or different.
 - A row that the broker does not acknowledge waits with a growing delay of up to 300 seconds and does not hold back the others.
@@ -202,12 +229,12 @@ Tests: `services/api/tests/api.rs`, `services/api/tests/views.rs`, `tests/result
 - It removes each body published more than `RATATOSKR__RETENTION__BODY_DAYS` ago and keeps `content_sha256`, the origin and `published_at`.
 - It removes the text of a manifest when its run is terminal and its window starts before the same cutoff. The digest, counts, owner, run, result link and creation time stay, and `minimized_at` is set. A manifest whose run still waits for its recap keeps its text.
 - The sweep logs only counts. `channel_digests_bodies_minimized_total` and `channel_digests_manifests_minimized_total` count them on `/metrics` of the worker's operator port.
-- Both processes write logs to stdout. A session that cannot connect gives a line with the class `provider_unavailable`.
+- Both processes write logs to stdout.
 
 Tests: `tests/privacy.rs`, `tests/retention_worker.rs`, `tests/manifest_retention.rs`.
 
 ## Schema
 
-The one current schema `channel_digests` holds the provider status, channels, subscriptions, post revisions, runs, manifests with their sources, results, inbox, outbox and leases. A terminal run never changes its state.
+The one current schema `channel_digests` holds the last answer of Telegram about the session, channels, subscriptions, post revisions, runs, manifests with their sources, results, inbox, outbox and leases. A terminal run never changes its state.
 
 Tests: `tests/schema.rs`.

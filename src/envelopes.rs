@@ -12,10 +12,12 @@ use ratatoskr_event_envelope::{
 use ratatoskr_identifiers::{
     CommandId, EntityRef, EventId, Extensions, TenantRef, UserId, WireTimestamp,
 };
+use ratatoskr_notification_contracts::NotificationRaised;
 use ratatoskr_operation_contracts::{OperationReported, PlatformScheduleRegistrationRequested};
 use uuid::Uuid;
 
 use crate::bus::BusError;
+use crate::provider_status::NOTIFICATION_SUBJECT;
 use crate::reports::REPORT_SUBJECT;
 
 /// Producer name carried by every envelope this service publishes.
@@ -60,7 +62,7 @@ pub struct OutboundMessage {
 /// Wraps an outbox row into the contract envelope of its type.
 ///
 /// The subject classifies the row: the explicit command set publishes `cmd.` envelopes and the
-/// operation report publishes an `evt.` envelope. The payload must decode as its typed contract.
+/// operation report and the notification publish `evt.` envelopes. The payload must decode as its typed contract.
 ///
 /// # Errors
 ///
@@ -70,6 +72,8 @@ pub fn wrap_outbox_row(row: &OutboxRow) -> Result<OutboundMessage, BusError> {
     let subject = row.subject.as_str();
     let (class, bytes) = if subject == REPORT_SUBJECT {
         ("evt", report_envelope(row)?)
+    } else if subject == NOTIFICATION_SUBJECT {
+        ("evt", notification_envelope(row)?)
     } else if COMMAND_SUBJECTS.contains(&subject) {
         let bytes = if subject == KnowledgeChannelDigestRecapRequested::COMMAND_TYPE {
             recap_request_envelope(row)?
@@ -162,13 +166,36 @@ fn report_envelope(row: &OutboxRow) -> Result<Vec<u8>, BusError> {
     let report: OperationReported = typed_payload(row)?;
     report.validate().map_err(|_| BusError::Unwrappable)?;
     let operation = format!("operation:{}", report.operation_id);
+    event_envelope(row, &report, &operation, &operation)
+}
+
+fn notification_envelope(row: &OutboxRow) -> Result<Vec<u8>, BusError> {
+    let notification: NotificationRaised = typed_payload(row)?;
+    notification.validate().map_err(|_| BusError::Unwrappable)?;
+    if notification.recipient != TenantRef::of_user(UserId(row.owner_id)) {
+        return Err(BusError::Unwrappable);
+    }
+    event_envelope(
+        row,
+        &notification,
+        &format!("notification:{}", notification.notification_id),
+        &format!("event:{}", row.outbox_id),
+    )
+}
+
+fn event_envelope<P: EventPayload>(
+    row: &OutboxRow,
+    payload: &P,
+    aggregate_id: &str,
+    correlation_id: &str,
+) -> Result<Vec<u8>, BusError> {
     let mut envelope = EventEnvelope {
         event_id: EventId(row.outbox_id),
-        event_type: OperationReported::event_type(),
+        event_type: P::event_type(),
         occurred_at: row.created_at,
         producer: producer()?,
-        aggregate_id: entity(&operation)?,
-        correlation_id: entity(&operation)?,
+        aggregate_id: entity(aggregate_id)?,
+        correlation_id: entity(correlation_id)?,
         causation_id: causation(row)?,
         tenant_id: Some(TenantRef::of_user(UserId(row.owner_id))),
         schema_version: EnvelopeSchemaVersion::CURRENT,
@@ -176,7 +203,7 @@ fn report_envelope(row: &OutboxRow) -> Result<Vec<u8>, BusError> {
         extensions: Extensions::new(),
     };
     envelope
-        .set_payload(&report)
+        .set_payload(payload)
         .map_err(|_| BusError::Unwrappable)?;
     serde_json::to_vec(&envelope).map_err(|_| BusError::Unwrappable)
 }
@@ -226,7 +253,53 @@ mod tests {
         report_row_wraps_into_an_event_envelope()?;
         recap_request_row_wraps_into_a_command_envelope()?;
         registration_row_wraps_into_a_self_correlated_command()?;
+        notification_row_wraps_into_a_self_correlated_event()?;
         unwrappable_rows_are_refused()
+    }
+
+    fn notification_row_wraps_into_a_self_correlated_event() -> TestResult {
+        let (owner, notification) = (Uuid::now_v7(), Uuid::now_v7());
+        let payload = |recipient: Uuid| {
+            json!({
+                "notification_id": notification,
+                "class_registry_version": 1,
+                "class": "operation_failed",
+                "recipient": format!("user:{recipient}"),
+                "title": "Synthetic notification"
+            })
+        };
+        let raised = row(
+            "platform.notification.raised.v1",
+            None,
+            None,
+            owner,
+            payload(owner),
+        )?;
+        let message = wrap_outbox_row(&raised)?;
+        assert_eq!(message.subject, "evt.platform.notification.raised.v1");
+        let envelope = EventEnvelope::from_json(&message.bytes)?;
+        assert_eq!(
+            envelope.aggregate_id.to_wire(),
+            format!("notification:{notification}")
+        );
+        assert_eq!(
+            envelope.correlation_id.to_wire(),
+            format!("event:{}", raised.outbox_id),
+            "it belongs to no operation and correlates to itself"
+        );
+        assert_eq!(envelope.tenant_id, Some(TenantRef::of_user(UserId(owner))));
+        let foreign = row(
+            "platform.notification.raised.v1",
+            None,
+            None,
+            owner,
+            payload(Uuid::now_v7()),
+        )?;
+        assert!(
+            matches!(wrap_outbox_row(&foreign), Err(BusError::Unwrappable)),
+            "the recipient is the owner of the row"
+        );
+        Ok(())
     }
 
     fn report_row_wraps_into_an_event_envelope() -> TestResult {

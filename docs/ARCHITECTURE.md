@@ -14,6 +14,7 @@ Both processes load configuration through `Config::load` (`src/config.rs`) with 
 - `config.rs`, `database.rs` — strict configuration and the finite PostgreSQL pool shared by both roles.
 - `session.rs` — the fail-closed encrypted MTProto session boundary; only constructed for the worker.
 - `provider.rs` — the narrow public-channel provider capability (`PublicChannelProvider`) and its grammers-backed implementation; accepts only canonical usernames.
+- `provider_supervision.rs`, `provider_status.rs` — keep the provider connection, stop calling Telegram when it refuses the session, store that answer, and queue one notification for each owner with an active subscription in the same transaction.
 - `subscriptions.rs` — owner-scoped subscription persistence backed by `channel_digests.set_subscription`.
 - `acquisition.rs`, `revisions.rs` — bounded, restart-safe channel paging and immutable content-digest revision persistence.
 - `runs.rs`, `executor.rs` — deterministic run/window state and the durable provider-to-manifest execution path, including lease-based restart safety.
@@ -46,9 +47,9 @@ This repository owns MTProto session use, owner subscriptions, immutable post re
 
 ## Dependencies on other Ratatoskr repositories
 
-- `ratatoskr-contracts` — pinned via Git revision in `Cargo.toml` for `ratatoskr-channel-digest-contracts`, `ratatoskr-error-contracts`, `ratatoskr-event-envelope`, `ratatoskr-identifiers`, and `ratatoskr-operation-contracts`; these define the typed commands and events this service consumes and produces.
+- `ratatoskr-contracts` — pinned via Git revision in `Cargo.toml` for `ratatoskr-channel-digest-contracts`, `ratatoskr-error-contracts`, `ratatoskr-event-envelope`, `ratatoskr-identifiers`, `ratatoskr-notification-contracts`, and `ratatoskr-operation-contracts`; these define the typed commands and events this service consumes and produces.
 - Platform — issues subscription/run/schedule commands over Contracts and owns the public facade and schedule authority; this service never bypasses that command path.
 - Knowledge — receives the typed recap request and is the sole owner of recap inference and narrative; this service only reads its result endpoint through the bounded client in `result_reader.rs`.
-- Telegram — owns Bot API interaction and delivery of any user-facing notification; this service does not call the Bot API or notify users directly.
+- Telegram — owns Bot API interaction and delivery of any user-facing notification; this service does not call the Bot API and only raises the notification event for a refused session.
 
 Operational procedures (session rotation, Knowledge reader credential rotation, recovery queries, rollout/rollback order) are in [docs/OPERATIONS.md](OPERATIONS.md). Threat boundaries are in [docs/THREAT_MODEL.md](THREAT_MODEL.md). Functional requirements are in [docs/REQUIREMENTS.md](REQUIREMENTS.md), and the behavior spec is [docs/specs/channel-digest-service.md](specs/channel-digest-service.md).

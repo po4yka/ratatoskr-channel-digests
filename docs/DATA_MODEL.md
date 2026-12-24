@@ -3,7 +3,8 @@
 `schema.sql` is the only current schema definition; this development repository has no migrations.
 The `channel_digests` schema owns:
 
-- `provider_status`, public `channels`, and owner-scoped `subscriptions`;
+- `provider_status`, one row with the last answer of Telegram about the session (`ready` or
+  `reauth_required`), which a network failure does not change; public `channels`, and owner-scoped `subscriptions`;
 - immutable `post_revisions`, including bounded normalized body bytes and their SHA-256 identity;
 - replay-safe `digest_runs`, canonical `digest_manifests`, and terminal `digest_results`;
 - transport `inbox_messages`, transactional `outbox_messages`, and restart `leases`.
@@ -13,8 +14,8 @@ a scheduled run carries the occurrence operation, so the executor selects pendin
 table alone. `digest_manifests.canonical_text` holds the exact canonical manifest text and
 `sha256` is the SHA-256 of that text; the API returns the text unchanged. The text contains every selected post body, so it is under the same retention as `post_revisions.body`: `canonical_text` is nullable, `minimized_at` records when it was dropped, and a CHECK requires exactly one of the two (text and no instant, or instant and no text). Minimizing keeps `sha256`, `source_count`, `channel_count`, `owner_id`, `run_id`, `created_at` and the `digest_results` linkage, and never deletes the row. `digest_manifest_sources (manifest_id, channel_id, provider_message_id)` lists the distinct messages a manifest holds, written in the same transaction as the manifest row, so a withdrawal can find the manifests that carry a message; it has no reference to `post_revisions`, because withdrawal works by message. A run that selects no
 source completes without a manifest row. `digest_runs.acquisition_incomplete` is true when acquisition left any subscribed channel unavailable or only partly read; it is also true when the window held more eligible revisions than `RATATOSKR__LIMITS__SOURCE_COUNT`, the executor writes it after it selects sources, and a Knowledge completion reads it from the run row, so the result outcome is `partial` for an incomplete acquisition as well as for omitted sources. A run with no source and an incomplete acquisition fails instead of completing. `outbox_messages` holds bare typed payloads with a closed
-`subject` check (recap request, operation report, schedule registration); `operation_id` is null for
-a registration, which belongs to no operation, and `causation_ref` records the inbound command or
+`subject` check (recap request, operation report, notification, schedule registration); `operation_id` is null for
+a notification and a registration, which belong to no operation, and `causation_ref` records the inbound command or
 event. The bus wraps each row into its contract envelope at publish time, using the row identity and
 creation instant so a republish is byte-identical.
 

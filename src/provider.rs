@@ -194,7 +194,7 @@ impl MtProtoPublicChannelProvider {
         let authorized = tokio::time::timeout(timeout, client.is_authorized())
             .await
             .map_err(|_| ProviderError::Unavailable)?
-            .map_err(|_| ProviderError::Unavailable)?;
+            .map_err(classify_invocation_error)?;
         if !authorized {
             runner.abort();
             return Err(ProviderError::ReauthorizationRequired);
@@ -283,6 +283,10 @@ fn classify_invocation_error(error: InvocationError) -> ProviderError {
             })
         }
         InvocationError::Rpc(rpc) if rpc.code == 401 => ProviderError::ReauthorizationRequired,
+        // Telegram ends a session that two connections used at the same time.
+        InvocationError::Rpc(rpc) if rpc.name == "AUTH_KEY_DUPLICATED" => {
+            ProviderError::ReauthorizationRequired
+        }
         _ => ProviderError::Unavailable,
     }
 }
@@ -312,6 +316,43 @@ mod timestamp_tests {
         assert_eq!(
             super::publication_timestamp(timestamp),
             "2026-01-01T03:14:15+00:00"
+        );
+    }
+}
+
+#[cfg(test)]
+mod classification_tests {
+    use grammers_mtsender::{InvocationError, RpcError};
+
+    use super::{ProviderError, classify_invocation_error};
+
+    fn rpc(code: i32, name: &str) -> ProviderError {
+        classify_invocation_error(InvocationError::Rpc(RpcError {
+            code,
+            name: name.to_owned(),
+            value: None,
+            caused_by: None,
+        }))
+    }
+
+    #[test]
+    fn only_a_refused_session_requires_a_new_one() {
+        for (code, name) in [
+            (401, "AUTH_KEY_UNREGISTERED"),
+            (401, "SESSION_REVOKED"),
+            (406, "AUTH_KEY_DUPLICATED"),
+        ] {
+            assert_eq!(
+                rpc(code, name),
+                ProviderError::ReauthorizationRequired,
+                "{name}"
+            );
+        }
+        assert_eq!(rpc(406, "CHANNEL_PRIVATE"), ProviderError::Unavailable);
+        assert_eq!(rpc(500, "INTERNAL"), ProviderError::Unavailable);
+        assert_eq!(
+            classify_invocation_error(InvocationError::Io(std::io::Error::other("network"))),
+            ProviderError::Unavailable
         );
     }
 }

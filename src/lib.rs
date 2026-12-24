@@ -15,6 +15,8 @@ mod intake;
 mod maintenance;
 mod manifest;
 mod provider;
+mod provider_status;
+mod provider_supervision;
 mod reaper;
 mod registration;
 mod reports;
@@ -47,6 +49,7 @@ pub use provider::{
     MtProtoPublicChannelProvider, ProviderError, ProviderPage, ProviderPost, PublicChannelProvider,
     PublicChannelUsername, ResolvedPublicChannel,
 };
+pub use provider_supervision::{ProviderState, ProviderSupervisor};
 pub use reaper::{Reaper, ReaperError};
 pub use registration::{RegistrationError, RegistrationOutcome, enqueue_schedule_registration};
 pub use result_reader::{

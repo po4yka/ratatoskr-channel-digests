@@ -55,7 +55,7 @@ Both processes install a log subscriber first thing after the configuration load
 - `RATATOSKR__TELEMETRY__LOG_FORMAT` - `json` (the default, one JSON object per line) or `pretty`;
 - `RATATOSKR__TELEMETRY__LOG_FILTER` - a `tracing_subscriber::EnvFilter` directive string, default `info,hyper=warn,h2=warn,sqlx=warn`. A value that does not parse is refused at load with the key named and the value not echoed.
 
-Events carry safe classes and counts only (`provider_unavailable`, `bus_unavailable`, `deadline_exceeded`, `run_execution_unavailable`, `schedule_owner_absent`); no post body, channel name, token or session byte is a field. A worker whose Telegram session cannot connect logs, once a second, a WARN event with `"class":"provider_unavailable"` and the safe `error` text of the provider failure (for example `provider reauthorization required`); filter on the `class` field rather than the text.
+Events carry safe classes and counts only (`provider_unavailable`, `provider_reauth_required`, `bus_unavailable`, `deadline_exceeded`, `run_execution_unavailable`, `schedule_owner_absent`); no post body, channel name, token or session byte is a field. A worker that cannot reach Telegram logs, once a second, a WARN event with `"class":"provider_unavailable"`, and recovers by itself. A worker whose session Telegram refuses logs one ERROR event with `"class":"provider_reauth_required"` and stops calling Telegram, see [Session provisioning and reauthorization](#session-provisioning-and-reauthorization). Filter on the `class` field rather than the text.
 
 ## Bus credential
 
@@ -160,9 +160,13 @@ files and the deployment's secret-store destinations. Review `check-config` befo
 repointing the worker environment. Remove the staging directory after successful rotation; never
 copy either artifact into `/mnt/nvme/ratatoskr/channel-digests`, a repository, or a ticket.
 
-On `provider reauthorization required`, disable schedule dispatch, stop the worker, replace both
-files atomically under owner control, rerun `check-config`, then start the worker. Never paste a key,
-session, phone code, or raw provider error into logs or tickets.
+When Telegram refuses the session, the worker logs `provider_reauth_required`, its `/ready` answers
+`503` with the line `provider: reauth_required`, and each owner with an active subscription gets one
+notification. The worker does not try the session again and reads the files only at its start. First
+find out why the session ended: the account owner can end it in the Telegram settings, and Telegram
+ends a session that two processes used at the same time. Then disable schedule dispatch, stop the
+worker, replace both files atomically under owner control, rerun `check-config`, and start the
+worker. Never paste a key, session, phone code, or raw provider error into logs or tickets.
 
 ## Recovery and inspection
 
@@ -188,7 +192,9 @@ Disable the Platform-owned schedule first if repeated occurrences would amplify 
 The API domain listener answers `GET /ready` behind the service bearer alone (`200` when the database
 answers, `503` otherwise); this is the probe Platform and Knowledge use. The API operator listener is
 `127.0.0.1:9469`; worker is `127.0.0.1:9470`. `/live` reports process
-liveness and `/ready` reports dependency readiness; both send `Cache-Control: no-store`. `SIGTERM`
+liveness and `/ready` reports dependency readiness; both send `Cache-Control: no-store`. A `503` of the
+operator listener names each reason as a line `<component>: <reason>`: `bus: disconnected`,
+`provider: unavailable`, `provider: reauth_required` or `process: draining`. `SIGTERM`
 immediately removes readiness and drains listeners within the configured bound.
 
 Dry-run service and schedule actions before writes:
