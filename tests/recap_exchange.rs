@@ -60,7 +60,7 @@ async fn non_empty_manifest_publishes_one_body_free_recap_request()
         IntakeOutcome::Replayed
     );
     let outbox: (i64, i64) = sqlx::query_as(
-        "select count(*), count(*) filter (where payload::text like $1) from channel_digests.outbox_messages where subject = 'knowledge.channel_digest_recap.requested.v1' and semantic_key = $2",
+        "select count(*), count(*) filter (where payload::text like $1) from channel_digests.outbox where subject = 'cmd.knowledge.channel_digest_recap.requested.v1' and payload #>> '{payload,digest_run_id}' = $2",
     )
     .bind(format!("%{marker}%"))
     .bind(run_id.to_string())

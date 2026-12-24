@@ -8,9 +8,9 @@ use axum::Router;
 use axum::extract::State;
 use axum::http::header;
 use axum::routing::get;
-use tokio::sync::watch;
+use tokio_util::sync::CancellationToken;
 
-use crate::{Maintenance, MaintenanceError};
+use crate::{Maintenance, MaintenanceError, OutboxGauge};
 
 /// Most rows one sweep minimizes.
 const SWEEP_BATCH: i64 = 5_000;
@@ -122,21 +122,21 @@ impl RetentionSweeper {
     }
 }
 
-/// Sweeps on a timer until the drain signal, whatever state the provider or bus is in.
+/// Sweeps on a timer until the shutdown, whatever state the provider or bus is in.
 ///
 /// It touches neither readiness nor the provider, so an outage elsewhere never stops it, and a
 /// failed sweep is logged as a class and tried again on the next tick. It logs only counts.
 pub async fn supervise_retention(
     sweeper: RetentionSweeper,
     interval: Duration,
-    mut drain: watch::Receiver<bool>,
+    shutdown: CancellationToken,
 ) {
     let mut tick = tokio::time::interval(interval);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         tokio::select! {
             biased;
-            _ = drain.changed() => return,
+            () = shutdown.cancelled() => return,
             _ = tick.tick() => match sweeper.sweep_once(jiff::Timestamp::now()).await {
                 Ok(SweepOutcome { bodies: 0, manifests: 0 }) => {}
                 Ok(SweepOutcome { bodies, manifests }) => tracing::info!(
@@ -151,17 +151,19 @@ pub async fn supervise_retention(
     }
 }
 
-/// The route that serves the counter on the operator plane.
-pub fn metrics_router(counter: RetentionCounter) -> Router {
+/// The route that serves the metrics of the worker on the operator plane.
+pub fn metrics_router(counter: RetentionCounter, outbox: OutboxGauge) -> Router {
     Router::new()
         .route(
             "/metrics",
-            get(|State(counter): State<RetentionCounter>| async move {
-                (
-                    [(header::CONTENT_TYPE, "text/plain; version=0.0.4")],
-                    counter.render(),
-                )
-            }),
+            get(
+                |State((counter, outbox)): State<(RetentionCounter, OutboxGauge)>| async move {
+                    (
+                        [(header::CONTENT_TYPE, "text/plain; version=0.0.4")],
+                        counter.render() + &outbox.render(),
+                    )
+                },
+            ),
         )
-        .with_state(counter)
+        .with_state((counter, outbox))
 }

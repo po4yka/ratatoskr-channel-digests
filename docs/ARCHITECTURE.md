@@ -7,7 +7,7 @@ The `ratatoskr-channel-digests` workspace builds two binaries from one shared li
 - `ratatoskr-channel-digests-api` (`services/api`) — a loopback, owner-scoped read process. It binds only `127.0.0.1:8098`, requires a service bearer secret and an explicit owner header on every `/v1` route, holds the dedicated Knowledge result-reader client, and has no provider credential or session access. Operator plane on `127.0.0.1:9469`.
 - `ratatoskr-channel-digests-worker` (`services/worker`) — the event-driven acquisition and run-execution process. It is the only process that decrypts the MTProto session, calls the public-channel provider, consumes commands and events from JetStream, and drives runs through to a terminal outcome. Operator plane on `127.0.0.1:9470`.
 
-Both processes load configuration through `Config::load` (`src/config.rs`) with role-specific validation, and both expose `/live` and `/ready` with `Cache-Control: no-store`. `src/runtime.rs` joins each role's listeners and background tasks and drains them on `SIGTERM` within a finite shutdown budget.
+Both processes load configuration through `Config::load` (`src/config.rs`) with role-specific validation, and both expose `/live` and `/ready` with `Cache-Control: no-store`. `src/runtime.rs` starts each role's listeners, gives the worker's tasks to the supervisor of `ratatoskr-service-runtime`, and drains both on `SIGTERM` within a finite shutdown budget.
 
 ## Library modules (`src/`)
 
@@ -25,11 +25,13 @@ Both processes load configuration through `Config::load` (`src/config.rs`) with 
 - `registration.rs` — queues the daily-digest schedule registration command at worker start.
 - `coordinator.rs` — atomic manifest-to-Knowledge exchange: builds the typed recap request and settles completion/failure against durable evidence.
 - `intake.rs` — typed transactional command intake (subscription set, run requested, schedule occurrence) with transport/semantic deduplication.
-- `bus.rs` — the exact JetStream consumer/producer boundary: connects with the nkey seed, verifies (never creates) the pre-provisioned durables, and wraps outbox rows into contract `CommandEnvelope` and `EventEnvelope` values at publish time.
+- `bus.rs` — the exact JetStream consumer/producer boundary: connects with the nkey seed, names the five pre-provisioned durables, and checks and applies each message. The relay, the consumers and the check of the durables are those of `ratatoskr-service-runtime`.
+- `messaging.rs`, `envelopes.rs` — the outbox and the inbox of the service: they build the contract envelope of a message, queue it in the transaction of the caller, and record each received message with its semantic key.
+- `outbox_gauge.rs` — the metric of the messages that the relay gave up.
 - `result_reader.rs` — the bounded, non-retrying read-through client to Knowledge's result endpoint.
 - `api.rs` — the loopback HTTP surface (`/ready`, subscriptions, manifests, result summaries and results) built on the modules above, serializing through the contract view types.
 - `maintenance.rs`, `retention.rs` — body minimization and its timer: `RetentionSweeper` runs `Maintenance::minimize_before` every `RATATOSKR__RETENTION__SWEEP_INTERVAL_SECONDS` for bodies older than `RATATOSKR__RETENTION__BODY_DAYS`, on its own task beside the reaper, and, with `Maintenance::minimize_manifests_before`, nulls the text of manifests of settled runs whose run window is older than the same cutoff. It serves the counters `channel_digests_bodies_minimized_total` and `channel_digests_manifests_minimized_total` on `GET /metrics` of the worker operator plane.
-- `runtime.rs` — wires configuration, database, session, provider, bus, and API into `run_api` and `run_worker`.
+- `runtime.rs` — wires configuration, database, session, provider, bus, and API into `run_api` and `run_worker`, and answers `/ready` from the components that the tasks report.
 
 ## Data flow
 
@@ -48,7 +50,7 @@ This repository owns MTProto session use, owner subscriptions, immutable post re
 
 ## Dependencies on other Ratatoskr repositories
 
-- `ratatoskr-contracts` — pinned via Git revision in `Cargo.toml` for `ratatoskr-channel-digest-contracts`, `ratatoskr-error-contracts`, `ratatoskr-event-envelope`, `ratatoskr-identifiers`, `ratatoskr-notification-contracts`, and `ratatoskr-operation-contracts`; these define the typed commands and events this service consumes and produces.
+- `ratatoskr-contracts` — pinned via Git revision in `Cargo.toml` for `ratatoskr-channel-digest-contracts`, `ratatoskr-error-contracts`, `ratatoskr-event-envelope`, `ratatoskr-identifiers`, `ratatoskr-notification-contracts`, and `ratatoskr-operation-contracts`; these define the typed commands and events this service consumes and produces. `ratatoskr-service-runtime` of the same revision moves them between the database and the bus.
 - Platform — issues subscription/run/schedule commands over Contracts and owns the public facade and schedule authority; this service never bypasses that command path.
 - Knowledge — receives the typed recap request and is the sole owner of recap inference and narrative; this service only reads its result endpoint through the bounded client in `result_reader.rs`.
 - Telegram — owns Bot API interaction and delivery of any user-facing notification; this service does not call the Bot API and only raises the notification event for a refused session.

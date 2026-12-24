@@ -1,13 +1,18 @@
 //! The stored answer of Telegram about the session, and the notification that the session ended.
 
-use ratatoskr_identifiers::{Extensions, NotificationId, SafeMessage, TenantRef, UserId};
+use ratatoskr_identifiers::{
+    Extensions, NotificationId, SafeMessage, TenantRef, UserId, WireTimestamp,
+};
 use ratatoskr_notification_contracts::{
     NOTIFICATION_CLASS_REGISTRY_VERSION, NotificationClass, NotificationRaised,
 };
 use sqlx::PgConnection;
 use uuid::Uuid;
 
-/// Outbox subject of a notification.
+use crate::envelopes::OutboxRow;
+use crate::messaging::{self, EnqueueError};
+
+/// Contract type name of a notification.
 pub(crate) const NOTIFICATION_SUBJECT: &str = "platform.notification.raised.v1";
 
 const TITLE: &str = "Channel digests stopped";
@@ -66,9 +71,8 @@ async fn store(connection: &mut PgConnection, state: &str) -> Result<bool, sqlx:
 }
 
 async fn notify(connection: &mut PgConnection, owner: Uuid) -> Result<(), StatusError> {
-    let id = Uuid::now_v7();
     let notification = NotificationRaised {
-        notification_id: NotificationId(id),
+        notification_id: NotificationId(Uuid::now_v7()),
         class_registry_version: NOTIFICATION_CLASS_REGISTRY_VERSION,
         class: NotificationClass::OperationFailed,
         recipient: TenantRef::of_user(UserId(owner)),
@@ -80,16 +84,20 @@ async fn notify(connection: &mut PgConnection, owner: Uuid) -> Result<(), Status
         quiet_hours: None,
         extensions: Extensions::new(),
     };
-    let payload = serde_json::to_value(&notification).map_err(|_| StatusError::Invalid)?;
-    sqlx::query(
-        "insert into channel_digests.outbox_messages (outbox_id, subject, semantic_key, owner_id, payload) values ($1, $2, $3, $4, $5)",
+    messaging::enqueue(
+        connection,
+        &OutboxRow {
+            outbox_id: Uuid::now_v7(),
+            subject: NOTIFICATION_SUBJECT.to_owned(),
+            owner_id: owner,
+            causation_ref: None,
+            created_at: WireTimestamp::now(),
+            payload: serde_json::to_value(&notification).map_err(|_| StatusError::Invalid)?,
+        },
     )
-    .bind(Uuid::now_v7())
-    .bind(NOTIFICATION_SUBJECT)
-    .bind(format!("notification:{id}"))
-    .bind(owner)
-    .bind(payload)
-    .execute(connection)
-    .await?;
-    Ok(())
+    .await
+    .map_err(|error| match error {
+        EnqueueError::Invalid(_) => StatusError::Invalid,
+        EnqueueError::Storage(error) => StatusError::Storage(error),
+    })
 }

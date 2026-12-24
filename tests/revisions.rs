@@ -36,12 +36,11 @@ async fn provider_edits_append_immutable_revisions_without_leakage()
     .fetch_one(database.pool())
     .await?;
     assert_eq!(rows.0, 2);
-    let leaked: (i64,) = sqlx::query_as(
-        "select count(*) from channel_digests.outbox_messages where payload::text like $1",
-    )
-    .bind(format!("%{marker}%"))
-    .fetch_one(database.pool())
-    .await?;
+    let leaked: (i64,) =
+        sqlx::query_as("select count(*) from channel_digests.outbox where payload::text like $1")
+            .bind(format!("%{marker}%"))
+            .fetch_one(database.pool())
+            .await?;
     assert_eq!(leaked.0, 0);
     database.close().await;
     Ok(())
@@ -56,7 +55,7 @@ async fn a_withdrawn_revision_is_never_selected_for_a_manifest()
                   channel_digests.digest_manifests,
                   channel_digests.post_revisions, channel_digests.subscriptions,
                   channel_digests.channels, channel_digests.digest_runs,
-                  channel_digests.inbox_messages, channel_digests.outbox_messages,
+                  channel_digests.inbox, channel_digests.outbox,
                   channel_digests.leases cascade",
     )
     .execute(database.pool())

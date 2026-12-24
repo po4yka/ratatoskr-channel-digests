@@ -4,7 +4,8 @@ use std::future::Future;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use tokio::sync::watch;
+use ratatoskr_service_runtime::Attempt;
+use tokio_util::sync::CancellationToken;
 
 use crate::provider_status;
 use crate::{
@@ -15,24 +16,12 @@ use crate::{
 /// How long the worker waits before it tries a connection or a write again.
 const RETRY_DELAY: Duration = Duration::from_secs(1);
 
-/// What the worker knows about its Telegram connection.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ProviderState {
-    /// No connection, or one that failed for a reason that can pass.
-    Unavailable,
-    /// The session is authorized, and runs are executed.
-    Ready,
-    /// Telegram refuses the session. Only a new session and a restart of the worker help.
-    ReauthorizationRequired,
-}
-
 /// Keeps one provider connection alive and executes runs on it.
 #[derive(Debug)]
 pub struct ProviderSupervisor {
     pool: sqlx::PgPool,
     source_count: usize,
     retention: RetentionCounter,
-    state: watch::Sender<ProviderState>,
 }
 
 impl ProviderSupervisor {
@@ -43,72 +32,72 @@ impl ProviderSupervisor {
             pool,
             source_count,
             retention,
-            state: watch::Sender::new(ProviderState::Unavailable),
         }
     }
 
-    /// Follows the state of the connection.
-    #[must_use]
-    pub fn state(&self) -> watch::Receiver<ProviderState> {
-        self.state.subscribe()
-    }
-
-    /// Connects with `connect` and executes runs until `drain` changes.
+    /// Connects with `connect` and executes runs until the shutdown.
+    ///
+    /// The component is ready while the session is authorized. It is down with `unavailable` for a
+    /// reason that can pass, and with `reauth_required` when only a new session and a restart help.
     ///
     /// A failure of the network or of Telegram is tried again after a pause. A refused session is
     /// not: it is stored once, the owners are notified, and Telegram gets no more calls.
-    pub async fn run<P, C, F>(self, connect: C, mut drain: watch::Receiver<bool>)
+    pub async fn run<P, C, F>(&self, connect: C, attempt: &Attempt)
     where
         P: PublicChannelProvider + Send + Sync,
         C: Fn() -> F + Send + Sync,
         F: Future<Output = Result<P, ProviderError>> + Send,
     {
-        while !*drain.borrow() {
+        let Attempt {
+            component,
+            shutdown,
+        } = attempt;
+        while !shutdown.is_cancelled() {
             match connect().await {
                 Ok(provider) => {
-                    self.store(SessionAnswer::Accepted, &mut drain).await;
-                    self.state.send_replace(ProviderState::Ready);
-                    self.execute_runs(&SessionWatch::new(provider), &mut drain)
+                    self.store(SessionAnswer::Accepted, shutdown).await;
+                    component.ready();
+                    self.execute_runs(&SessionWatch::new(provider), shutdown)
                         .await;
-                    self.state.send_replace(ProviderState::Unavailable);
+                    component.down("unavailable");
                 }
                 Err(ProviderError::ReauthorizationRequired) => {
                     tracing::error!(
                         class = "provider_reauth_required",
                         "Telegram refuses the session; replace the session files and restart the worker"
                     );
-                    self.store(SessionAnswer::Refused, &mut drain).await;
-                    self.state
-                        .send_replace(ProviderState::ReauthorizationRequired);
-                    drained(&mut drain).await;
+                    self.store(SessionAnswer::Refused, shutdown).await;
+                    component.down("reauth_required");
+                    shutdown.cancelled().await;
                     return;
                 }
                 Err(error) => {
+                    component.down("unavailable");
                     tracing::warn!(class = "provider_unavailable", %error);
                 }
             }
-            pause(&mut drain).await;
+            pause(shutdown).await;
         }
     }
 
     /// Stores the answer of Telegram, and repeats a failed write without a call to Telegram.
-    async fn store(&self, answer: SessionAnswer, drain: &mut watch::Receiver<bool>) {
-        while !*drain.borrow() {
+    async fn store(&self, answer: SessionAnswer, shutdown: &CancellationToken) {
+        while !shutdown.is_cancelled() {
             let stored = match answer {
                 SessionAnswer::Accepted => provider_status::session_accepted(&self.pool).await,
                 SessionAnswer::Refused => provider_status::session_refused(&self.pool).await,
             };
             let Err(error) = stored else { return };
             tracing::warn!(class = "provider_status_unavailable", %error);
-            pause(drain).await;
+            pause(shutdown).await;
         }
     }
 
-    /// Executes runs until the drain starts or Telegram refuses the session.
+    /// Executes runs until the shutdown or Telegram refuses the session.
     async fn execute_runs<P: PublicChannelProvider + Sync>(
         &self,
         provider: &SessionWatch<P>,
-        drain: &mut watch::Receiver<bool>,
+        shutdown: &CancellationToken,
     ) {
         let executor = RunExecutor::new(self.pool.clone(), provider)
             .with_source_count(self.source_count)
@@ -118,7 +107,7 @@ impl ProviderSupervisor {
         loop {
             tokio::select! {
                 biased;
-                () = drained(drain) => return,
+                () = shutdown.cancelled() => return,
                 _ = tick.tick() => {
                     if executor.execute_one().await.is_err() {
                         tracing::warn!(class = "run_execution_unavailable");
@@ -210,11 +199,7 @@ impl<P: PublicChannelProvider + Sync> PublicChannelProvider for SessionWatch<P> 
     }
 }
 
-/// Waits before the next attempt, or until the drain starts.
-async fn pause(drain: &mut watch::Receiver<bool>) {
-    let _elapsed = tokio::time::timeout(RETRY_DELAY, drained(drain)).await;
-}
-
-async fn drained(drain: &mut watch::Receiver<bool>) {
-    let _draining = drain.wait_for(|draining| *draining).await;
+/// Waits before the next attempt, or until the shutdown.
+async fn pause(shutdown: &CancellationToken) {
+    let _elapsed = tokio::time::timeout(RETRY_DELAY, shutdown.cancelled()).await;
 }

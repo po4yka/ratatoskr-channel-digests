@@ -2,16 +2,15 @@
 
 use uuid::Uuid;
 
+use crate::bus::{RUN_DURABLE, RUN_SUBJECT, SUBSCRIPTION_DURABLE, SUBSCRIPTION_SUBJECT};
+use crate::messaging::{self, Delivery, ReceivedAs};
 use crate::reports::{OperationReportRow, ReportError};
 use ratatoskr_channel_digest_contracts::{
     ChannelDigestRunRequested, ChannelDigestRunTrigger, ChannelDigestSubscriptionSetRequested,
-    OutputLanguage, SubscriptionDesiredState, sha256_hex,
+    OutputLanguage, SubscriptionDesiredState,
 };
 use ratatoskr_identifiers::{OperationId, TenantRef};
 use ratatoskr_operation_contracts::OperationStatus;
-
-const SUBSCRIPTION_SUBJECT: &str = "channel_digest.subscription.set_requested.v1";
-const RUN_SUBJECT: &str = "channel_digest.run.requested.v1";
 
 /// Replay-safe intake result.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -54,20 +53,23 @@ pub enum CommandKind {
 }
 
 impl CommandKind {
-    fn subject(self) -> &'static str {
-        match self {
-            Self::Subscription => SUBSCRIPTION_SUBJECT,
-            Self::Run => RUN_SUBJECT,
+    fn delivery(self, message_id: Uuid, semantic_key: &str) -> Delivery<'_> {
+        let (durable, subject) = match self {
+            Self::Subscription => (SUBSCRIPTION_DURABLE, SUBSCRIPTION_SUBJECT),
+            Self::Run => (RUN_DURABLE, RUN_SUBJECT),
+        };
+        Delivery {
+            durable,
+            subject,
+            message_id,
+            semantic_key,
         }
     }
 }
 
-/// A command refused for good, recorded as a failed inbox row and a failed operation report.
+/// A command refused for good, recorded as a rejected inbox row and a failed operation report.
 struct Rejection<'a> {
-    message_id: Uuid,
-    subject: &'static str,
-    semantic_key: &'a str,
-    payload_sha256: &'a str,
+    delivery: Delivery<'a>,
     operation_id: Uuid,
     owner_id: Uuid,
     reason: RejectionReason,
@@ -83,13 +85,6 @@ enum RejectionReason {
 }
 
 impl RejectionReason {
-    fn class(self) -> &'static str {
-        match self {
-            Self::SubscriptionLimit => "subscription_limit",
-            Self::CommandInvalid => "command_invalid",
-        }
-    }
-
     fn code(self) -> &'static str {
         match self {
             Self::SubscriptionLimit => "channel_digest.subscription_limit_reached",
@@ -121,7 +116,7 @@ impl CommandIntake {
     /// Accepts one subscription command envelope payload.
     ///
     /// A subscription refused by the active-subscription limit is a durable, terminal outcome:
-    /// the inbox row is recorded as failed, the operation reports `failed`, and the call returns
+    /// the inbox row is recorded as rejected, the operation reports `failed`, and the call returns
     /// success so the message is acknowledged instead of redelivered forever.
     ///
     /// # Errors
@@ -135,15 +130,12 @@ impl CommandIntake {
         let command: ChannelDigestSubscriptionSetRequested =
             serde_json::from_slice(payload).map_err(|_| IntakeError::Invalid)?;
         let owner_id = command.owner.user_id().0;
-        let semantic_key = command.idempotency_key.as_str();
-        let payload_sha256 = sha256_hex(payload);
+        let delivery =
+            CommandKind::Subscription.delivery(message_id, command.idempotency_key.as_str());
         if command.validate_for_publish().is_err() {
             return self
                 .reject(&Rejection {
-                    message_id,
-                    subject: SUBSCRIPTION_SUBJECT,
-                    semantic_key,
-                    payload_sha256: &payload_sha256,
+                    delivery,
                     operation_id: command.operation_id.0,
                     owner_id,
                     reason: RejectionReason::CommandInvalid,
@@ -151,16 +143,10 @@ impl CommandIntake {
                 .await;
         }
         let mut transaction = self.pool.begin().await.map_err(|_| IntakeError::Storage)?;
-        let inserted: Option<(Uuid,)> = sqlx::query_as(
-            "insert into channel_digests.inbox_messages (message_id, subject, semantic_key, payload_sha256, state) values ($1, 'channel_digest.subscription.set_requested.v1', $2, $3, 'processing') on conflict do nothing returning message_id",
-        )
-        .bind(message_id)
-        .bind(semantic_key)
-        .bind(&payload_sha256)
-        .fetch_optional(&mut *transaction)
-        .await
-        .map_err(|_| IntakeError::Storage)?;
-        if inserted.is_none() {
+        let first = messaging::receive(&mut transaction, &delivery, ReceivedAs::Applied)
+            .await
+            .map_err(|_| IntakeError::Storage)?;
+        if !first {
             transaction
                 .rollback()
                 .await
@@ -188,10 +174,7 @@ impl CommandIntake {
                 .map_err(|_| IntakeError::Storage)?;
             return self
                 .reject(&Rejection {
-                    message_id,
-                    subject: SUBSCRIPTION_SUBJECT,
-                    semantic_key,
-                    payload_sha256: &payload_sha256,
+                    delivery,
                     operation_id: command.operation_id.0,
                     owner_id,
                     reason: RejectionReason::SubscriptionLimit,
@@ -207,13 +190,6 @@ impl CommandIntake {
         .caused_by(format!("command:{message_id}"))
         .enqueue(&mut transaction)
         .await?;
-        sqlx::query(
-            "update channel_digests.inbox_messages set state = 'completed', completed_at = now() where message_id = $1",
-        )
-        .bind(message_id)
-        .execute(&mut *transaction)
-        .await
-        .map_err(|_| IntakeError::Storage)?;
         transaction
             .commit()
             .await
@@ -224,7 +200,7 @@ impl CommandIntake {
     /// Refuses a payload that did not decode into its typed command, when it is attributable.
     ///
     /// The payload is attributable when it names an `operation_id` and an `owner` that equals the
-    /// envelope tenant the producer was authenticated for. It is recorded as a failed inbox row,
+    /// envelope tenant the producer was authenticated for. It is recorded as a rejected inbox row,
     /// the operation reports `failed`, and the call returns success so the message is
     /// acknowledged. Nothing else about the payload is read or stored.
     ///
@@ -250,12 +226,8 @@ impl CommandIntake {
         if &owner != tenant {
             return Err(IntakeError::Invalid);
         }
-        let digest = serde_json::to_vec(payload).map_err(|_| IntakeError::Invalid)?;
         self.reject(&Rejection {
-            message_id,
-            subject: kind.subject(),
-            semantic_key: &format!("invalid:{message_id}"),
-            payload_sha256: &sha256_hex(&digest),
+            delivery: kind.delivery(message_id, &format!("invalid:{message_id}")),
             operation_id: operation_id.0,
             owner_id: owner.user_id().0,
             reason: RejectionReason::CommandInvalid,
@@ -266,18 +238,10 @@ impl CommandIntake {
     /// Records a refusal in its own transaction, because a refused one may be aborted.
     async fn reject(&self, rejection: &Rejection<'_>) -> Result<IntakeOutcome, IntakeError> {
         let mut transaction = self.pool.begin().await.map_err(|_| IntakeError::Storage)?;
-        let inserted: Option<(Uuid,)> = sqlx::query_as(
-            "insert into channel_digests.inbox_messages (message_id, subject, semantic_key, payload_sha256, state, completed_at, safe_failure_class) values ($1, $2, $3, $4, 'failed', now(), $5) on conflict do nothing returning message_id",
-        )
-        .bind(rejection.message_id)
-        .bind(rejection.subject)
-        .bind(rejection.semantic_key)
-        .bind(rejection.payload_sha256)
-        .bind(rejection.reason.class())
-        .fetch_optional(&mut *transaction)
-        .await
-        .map_err(|_| IntakeError::Storage)?;
-        if inserted.is_none() {
+        let first = messaging::receive(&mut transaction, &rejection.delivery, ReceivedAs::Rejected)
+            .await
+            .map_err(|_| IntakeError::Storage)?;
+        if !first {
             transaction
                 .rollback()
                 .await
@@ -290,7 +254,7 @@ impl CommandIntake {
             OperationStatus::Failed,
             "rejected",
         )?
-        .caused_by(format!("command:{}", rejection.message_id))
+        .caused_by(format!("command:{}", rejection.delivery.message_id))
         .with_error(rejection.reason.code(), rejection.reason.message(), false)?
         .enqueue(&mut transaction)
         .await?;
@@ -315,12 +279,9 @@ impl CommandIntake {
             serde_json::from_slice(payload).map_err(|_| IntakeError::Invalid)?;
         let owner_id = command.owner.user_id().0;
         let semantic_key = command.idempotency_key.as_str();
-        let payload_sha256 = sha256_hex(payload);
+        let delivery = CommandKind::Run.delivery(message_id, semantic_key);
         let invalid = Rejection {
-            message_id,
-            subject: RUN_SUBJECT,
-            semantic_key,
-            payload_sha256: &payload_sha256,
+            delivery,
             operation_id: command.operation_id.0,
             owner_id,
             reason: RejectionReason::CommandInvalid,
@@ -330,16 +291,10 @@ impl CommandIntake {
         }
         let on_demand = matches!(command.trigger, ChannelDigestRunTrigger::OnDemand { .. });
         let mut transaction = self.pool.begin().await.map_err(|_| IntakeError::Storage)?;
-        let inserted: Option<(Uuid,)> = sqlx::query_as(
-            "insert into channel_digests.inbox_messages (message_id, subject, semantic_key, payload_sha256, state) values ($1, 'channel_digest.run.requested.v1', $2, $3, 'processing') on conflict do nothing returning message_id",
-        )
-        .bind(message_id)
-        .bind(semantic_key)
-        .bind(&payload_sha256)
-        .fetch_optional(&mut *transaction)
-        .await
-        .map_err(|_| IntakeError::Storage)?;
-        if inserted.is_none() {
+        let first = messaging::receive(&mut transaction, &delivery, ReceivedAs::Applied)
+            .await
+            .map_err(|_| IntakeError::Storage)?;
+        if !first {
             transaction
                 .rollback()
                 .await
@@ -392,13 +347,6 @@ impl CommandIntake {
             .enqueue(&mut transaction)
             .await?;
         }
-        sqlx::query(
-            "update channel_digests.inbox_messages set state = 'completed', completed_at = now() where message_id = $1",
-        )
-        .bind(message_id)
-        .execute(&mut *transaction)
-        .await
-        .map_err(|_| IntakeError::Storage)?;
         transaction
             .commit()
             .await

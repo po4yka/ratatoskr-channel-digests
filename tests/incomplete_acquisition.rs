@@ -209,12 +209,10 @@ async fn an_incomplete_scheduled_run_settles_partial_without_a_report() -> TestR
     subscribe(&database, owner, "incomplete_scheduled").await?;
     let occurrence_operation = Uuid::now_v7();
     let occurrence = format!("schedule-occurrence:{}", Uuid::now_v7());
-    let payload = serde_json::to_vec(&json!({"occurrence_ref": occurrence}))?;
     let coordinator = DigestCoordinator::new(database.pool().clone());
     coordinator
         .accept_occurrence(&OccurrenceRequest {
             message_id: Uuid::now_v7(),
-            payload: &payload,
             occurrence_key: &occurrence,
             previous_due_at: WINDOW_START,
             due_at: WINDOW_END,
@@ -647,7 +645,7 @@ async fn fresh_database() -> Result<Database, Box<dyn std::error::Error>> {
                   channel_digests.digest_manifests,
                   channel_digests.post_revisions, channel_digests.subscriptions,
                   channel_digests.channels, channel_digests.digest_runs,
-                  channel_digests.inbox_messages, channel_digests.outbox_messages,
+                  channel_digests.inbox, channel_digests.outbox,
                   channel_digests.leases cascade",
     )
     .execute(database.pool())
@@ -716,9 +714,9 @@ async fn result_outcome(pool: &sqlx::PgPool, run_id: Uuid) -> Result<String, sql
 
 async fn raw_reports(pool: &sqlx::PgPool, operation: Uuid) -> Result<Vec<Value>, sqlx::Error> {
     let rows: Vec<(Value,)> = sqlx::query_as(
-        "select payload from channel_digests.outbox_messages
-         where subject = 'platform.operation.reported.v1' and operation_id = $1
-         order by created_at, outbox_id",
+        "select payload->'payload' from channel_digests.outbox
+         where subject = 'evt.platform.operation.reported.v1' and payload #>> '{payload,operation_id}' = $1::uuid::text
+         order by position",
     )
     .bind(operation)
     .fetch_all(pool)

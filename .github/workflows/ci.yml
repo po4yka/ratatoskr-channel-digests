@@ -76,7 +76,7 @@ jobs:
       - name: No source or credential material enters the outbox
         run: |
           set +e
-          hits=$(grep -nE 'outbox_messages.*(body|session|api_hash|session_key)' -r src schema.sql)
+          hits=$(grep -nE '(outbox|OutboxRow|enqueue).*(body|session|api_hash|session_key)' -r src schema.sql)
           status=$?
           set -e
           if [ "$status" -eq 0 ]; then

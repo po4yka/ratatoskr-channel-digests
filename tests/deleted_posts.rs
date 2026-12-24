@@ -281,7 +281,7 @@ impl Channel {
                   channel_digests.digest_manifests,
                       channel_digests.post_revisions, channel_digests.subscriptions,
                       channel_digests.channels, channel_digests.digest_runs,
-                      channel_digests.inbox_messages, channel_digests.outbox_messages,
+                      channel_digests.inbox, channel_digests.outbox,
                       channel_digests.leases cascade",
         )
         .execute(database.pool())

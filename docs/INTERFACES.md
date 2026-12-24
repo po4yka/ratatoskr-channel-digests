@@ -86,8 +86,8 @@ The worker opens but never creates these fleet-owned pull consumers:
 | `ratatoskr_events` | `ratatoskr_channel_digest_recap_failed` | `evt.knowledge.channel_digest_recap.failed.v1` |
 
 All are durable pull consumers with explicit acknowledgements, a 30 second acknowledgement wait and
-deliver-all replay; the worker verifies filter, acknowledgement policy and wait at startup and stays
-unready on any difference. The worker authenticates with the nkey seed file named by
+deliver-all replay; the worker verifies filter, acknowledgement policy, wait and the absence of a delivery
+limit before it reads a durable, and stays unready on any difference. Each durable gives one message at a time. The worker authenticates with the nkey seed file named by
 `RATATOSKR__BUS__NKEY_SEED_PATH` (`/etc/ratatoskr/channel-digests.nkey`) when the broker requires
 one; `deploy/nats/identity.conf` is this identity's stanza of the deployed ACL.
 
@@ -113,14 +113,14 @@ Bus payloads contain references, counts, and safe classes, never post or session
 ### Operation reports
 
 Every report is a validated `OperationReported`, queued in the transaction that changes the state it
-reports, once per operation and status (outbox semantic key `operation:<id>:<status>`).
+reports, once per operation and status: the message id is derived from both.
 
 | Point | Status | Stage | Notes |
 | --- | --- | --- | --- |
 | subscription applied | `succeeded` | `applied` | |
 | command rejected as invalid | `failed` | `rejected` | `channel_digest.command_invalid`, not retryable; see below |
 | run past its deadline | `failed` | `deadline` | `channel_digest.run_deadline_exceeded`, retryable, same transaction as the run's `failed` state |
-| 21st active subscription | `failed` | `rejected` | `channel_digest.subscription_limit_reached`, not retryable; the inbox row is failed and the message is acknowledged |
+| 21st active subscription | `failed` | `rejected` | `channel_digest.subscription_limit_reached`, not retryable; the inbox row is `rejected` and the message is acknowledged |
 | on-demand run accepted | `queued` | `awaiting_acquisition` | nothing acquires yet; with the provider down the operation stays queued until the deadline reaper fails it |
 | acquisition started | `running` | `acquiring` | queued in the transaction that moves the run from `accepted` to `acquiring`, once |
 | run selects no source and acquisition was complete | `succeeded` | `no_sources` | no results, same transaction as the run's `completed` state |
@@ -132,16 +132,16 @@ reports, once per operation and status (outbox semantic key `operation:<id>:<sta
 
 A run or subscription command that fails validation or an invariant is reported as `failed` and
 acknowledged when it is attributable: its envelope tenant is a user, its payload names an
-`operation_id`, and its payload `owner` equals that tenant. The inbox row is stored as failed with the
-safe class `command_invalid`, even when the payload does not decode into the typed command (for
+`operation_id`, and its payload `owner` equals that tenant. The inbox row is stored as `rejected`,
+even when the payload does not decode into the typed command (for
 example a window longer than the contract allows). A command that cannot be attributed, or whose
 producer or command type is wrong, is terminated without a report.
 
 A run in `accepted`, `acquiring` or `waiting_recap` whose last update is older than
 `RATATOSKR__LIMITS__RUN_DEADLINE_SECONDS` (default 1800, `60..=86400`) is failed by the worker's
 reaper, which runs every 30 seconds independently of the provider connection. The run gets the safe
-class `deadline_exceeded`. An on-demand run also queues the one `failed` report above; the outbox key
-`operation:<id>:failed` keeps an already queued report from being duplicated. A scheduled run fails
+class `deadline_exceeded`. An on-demand run also queues the one `failed` report above; the message
+id keeps an already queued report from being duplicated. A scheduled run fails
 without a report. A Knowledge completion or failure that arrives for such a run changes no state and
 queues no report.
 
@@ -151,9 +151,10 @@ an occurrence missing either is terminated.
 
 ## Operator plane
 
-Both roles expose `GET /live` and `GET /ready`. Worker readiness requires both exact JetStream
-topology and an authorized provider session; the API requires its database and listener. A drain
-turns readiness off before work is joined. A `503` names each reason as a line
-`<component>: <reason>`; the component is `bus`, `provider` or `process`. The worker operator plane also serves `GET /metrics` in the
-Prometheus text format with two counters, `channel_digests_bodies_minimized_total` and
-`channel_digests_manifests_minimized_total`.
+Both roles expose `GET /live` and `GET /ready`. Worker readiness requires the exact JetStream
+topology, a working outbox relay and an authorized provider session; the API requires its database at the
+start and its listeners. A drain turns readiness off before work is joined. A `503` names each reason as a
+line `<component>: <reason>`; the [spec](specs/channel-digest-service.md#processes) lists the components. The
+worker operator plane also serves `GET /metrics` in the Prometheus text format: the counters
+`channel_digests_bodies_minimized_total` and `channel_digests_manifests_minimized_total`, and the gauge
+`channel_digests_outbox_undeliverable`, which is absent until the first read of the outbox.

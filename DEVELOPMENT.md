@@ -40,7 +40,7 @@ credential, network session, private channel, real user/chat identifier, or sour
 
 `services/worker/tests/authorized_bus.rs` renders `deploy/nats/identity.conf` into the `authorization`
 block of a real `nats-server`, provisions the streams and the five durables as an admin identity, and
-proves the worker's connect helper, consumer verification and outbox publish path as the
+proves the worker's connect helper, its five consumers and its envelopes as the
 channel-digests identity, including the refusals. It starts the `nats-server` binary when one is on
 `PATH` (or named by `CHANNEL_DIGEST_TEST_NATS_SERVER`) and the pinned CI image through `docker`
 otherwise. The seed it generates is written to a private temporary file; the deployed seed path is

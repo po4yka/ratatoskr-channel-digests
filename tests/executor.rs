@@ -63,7 +63,7 @@ async fn accepted_run_acquires_and_commits_one_recap_request()
     let durable: (String, i64, i64) = sqlx::query_as(
         "select r.state,
                 (select count(*) from channel_digests.digest_manifests where run_id = r.run_id),
-                (select count(*) from channel_digests.outbox_messages where subject = 'knowledge.channel_digest_recap.requested.v1' and semantic_key = r.run_id::text)
+                (select count(*) from channel_digests.outbox where subject = 'cmd.knowledge.channel_digest_recap.requested.v1' and payload #>> '{payload,digest_run_id}' = r.run_id::text)
          from channel_digests.digest_runs r where r.run_id = $1",
     )
     .bind(run_id)
@@ -171,11 +171,9 @@ async fn scheduled_run_from_an_occurrence_executes_and_commits_a_manifest()
         .await?;
     let occurrence_operation = Uuid::now_v7();
     let occurrence = format!("schedule-occurrence:{}", Uuid::now_v7());
-    let payload = serde_json::to_vec(&serde_json::json!({"occurrence_ref": occurrence}))?;
     DigestCoordinator::new(database.pool().clone())
         .accept_occurrence(&OccurrenceRequest {
             message_id: Uuid::now_v7(),
-            payload: &payload,
             occurrence_key: &occurrence,
             previous_due_at: "2026-08-20T10:00:00Z",
             due_at: "2026-08-21T10:00:00Z",
@@ -205,9 +203,9 @@ async fn scheduled_run_from_an_occurrence_executes_and_commits_a_manifest()
     let durable: (Uuid, String, i64, Option<Uuid>) = sqlx::query_as(
         "select r.run_id, r.state,
                 (select count(*) from channel_digests.digest_manifests where run_id = r.run_id),
-                (select operation_id from channel_digests.outbox_messages
-                  where subject = 'knowledge.channel_digest_recap.requested.v1'
-                    and semantic_key = r.run_id::text)
+                (select (payload #>> '{payload,operation_id}')::uuid from channel_digests.outbox
+                  where subject = 'cmd.knowledge.channel_digest_recap.requested.v1'
+                    and payload #>> '{payload,digest_run_id}' = r.run_id::text)
          from channel_digests.digest_runs r where r.owner_id = $1 and r.trigger = 'scheduled'",
     )
     .bind(owner)
@@ -218,8 +216,8 @@ async fn scheduled_run_from_an_occurrence_executes_and_commits_a_manifest()
         ("waiting_recap", 1, Some(occurrence_operation))
     );
     let request: (serde_json::Value,) = sqlx::query_as(
-        "select payload from channel_digests.outbox_messages
-         where subject = 'knowledge.channel_digest_recap.requested.v1' and semantic_key = $1",
+        "select payload->'payload' from channel_digests.outbox
+         where subject = 'cmd.knowledge.channel_digest_recap.requested.v1' and payload #>> '{payload,digest_run_id}' = $1",
     )
     .bind(durable.0.to_string())
     .fetch_one(database.pool())
@@ -238,7 +236,7 @@ async fn reset_state(pool: &sqlx::PgPool) -> Result<(), sqlx::Error> {
                   channel_digests.digest_manifests,
                   channel_digests.post_revisions, channel_digests.subscriptions,
                   channel_digests.channels, channel_digests.digest_runs,
-                  channel_digests.inbox_messages, channel_digests.outbox_messages,
+                  channel_digests.inbox, channel_digests.outbox,
                   channel_digests.leases cascade",
     )
     .execute(pool)

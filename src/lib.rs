@@ -14,6 +14,8 @@ mod executor;
 mod intake;
 mod maintenance;
 mod manifest;
+mod messaging;
+mod outbox_gauge;
 mod provider;
 mod provider_status;
 mod provider_supervision;
@@ -31,26 +33,24 @@ mod subscriptions;
 mod telemetry;
 
 pub use acquisition::{AcquisitionEngine, AcquisitionError, AcquisitionReport, AcquisitionRequest};
-pub use bus::{
-    BusError, ConsumerSet, DeliveryDisposition, WorkerMessageHandler, connect, publish_message,
-    verify_consumers,
-};
+pub use bus::{BusError, WorkerMessageHandler, connect, consumer_specs};
 pub use config::{
     BusConfig, Config, ConfigError, LogFormat, RetentionConfig, Role, ScheduleConfig,
     TelemetryConfig,
 };
 pub use coordinator::{CoordinatorError, DigestCoordinator, OccurrenceRequest};
 pub use database::{Database, DatabaseError};
-pub use envelopes::{OutboundMessage, OutboxRow, wrap_outbox_row};
+pub use envelopes::{EnvelopeError, OutboundMessage, OutboxRow, wrap_outbox_row};
 pub use executor::{RunExecutionError, RunExecutor};
 pub use intake::{CommandIntake, CommandKind, IntakeError, IntakeOutcome};
 pub use maintenance::{Maintenance, MaintenanceError};
 pub use manifest::{CanonicalManifest, ManifestBuilder, ManifestError, ManifestSource};
+pub use outbox_gauge::OutboxGauge;
 pub use provider::{
     MtProtoPublicChannelProvider, ProviderError, ProviderPage, ProviderPost, PublicChannelProvider,
     PublicChannelUsername, ResolvedPublicChannel,
 };
-pub use provider_supervision::{ProviderState, ProviderSupervisor};
+pub use provider_supervision::ProviderSupervisor;
 pub use reaper::{Reaper, ReaperError};
 pub use registration::{RegistrationError, RegistrationOutcome, enqueue_schedule_registration};
 pub use result_reader::{

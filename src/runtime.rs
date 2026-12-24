@@ -1,7 +1,6 @@
 //! Joined API/worker lifecycle and loopback operator plane.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use axum::Router;
@@ -10,11 +9,15 @@ use axum::http::{HeaderValue, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse as _, Response};
 use axum::routing::get;
-use tokio::sync::watch;
+use ratatoskr_service_runtime::{
+    Attempt, BoxError, Component, ComponentState, Readiness, Supervisor, connect_when_up,
+};
+use tokio::signal::unix::{Signal, SignalKind, signal};
+use tokio_util::sync::CancellationToken;
 
 use crate::{
-    Config, Database, MtProtoPublicChannelProvider, ProviderState, ProviderSupervisor,
-    SessionMaterial,
+    Config, Database, MtProtoPublicChannelProvider, OutboxGauge, ProviderSupervisor,
+    RetentionSweeper, SessionMaterial, WorkerMessageHandler,
 };
 
 /// Safe runtime composition failure.
@@ -41,124 +44,58 @@ pub enum RuntimeError {
     Drain,
 }
 
-/// What `/ready` answers: the drain of the process and the dependencies of its role.
-#[derive(Debug, Clone, Default)]
-pub(crate) struct Lifecycle {
-    draining: Arc<AtomicBool>,
-    worker: Option<WorkerReadiness>,
-}
-
-/// The dependencies of the worker.
-#[derive(Debug, Clone)]
-pub(crate) struct WorkerReadiness {
-    bus: Arc<AtomicBool>,
-    provider: watch::Receiver<ProviderState>,
-}
-
-impl WorkerReadiness {
-    fn new(provider: watch::Receiver<ProviderState>) -> Self {
-        Self {
-            bus: Arc::new(AtomicBool::new(false)),
-            provider,
-        }
-    }
-
-    pub(crate) fn set_bus(&self, ready: bool) {
-        self.bus.store(ready, Ordering::Release);
-    }
-}
-
-impl Lifecycle {
-    fn begin_drain(&self) {
-        self.draining.store(true, Ordering::Release);
-    }
-
-    /// Every reason against readiness, as one `<component>: <reason>` line each.
-    fn down(&self) -> Vec<&'static str> {
-        let mut lines = Vec::new();
-        if self.draining.load(Ordering::Acquire) {
-            lines.push("process: draining\n");
-        }
-        if let Some(worker) = &self.worker {
-            if !worker.bus.load(Ordering::Acquire) {
-                lines.push("bus: disconnected\n");
-            }
-            match *worker.provider.borrow() {
-                ProviderState::Ready => {}
-                ProviderState::Unavailable => lines.push("provider: unavailable\n"),
-                ProviderState::ReauthorizationRequired => {
-                    lines.push("provider: reauth_required\n");
-                }
-            }
-        }
-        lines
-    }
-}
-
 /// Runs the API role until a termination signal, joining both listeners.
 ///
 /// # Errors
 ///
 /// Returns a safe storage, listener, signal, or drain failure.
 pub async fn run_api(config: Config) -> Result<(), RuntimeError> {
+    let mut stop = StopSignal::install()?;
     let result_reader = crate::KnowledgeResultReader::from_config(&config)
         .map_err(|_| RuntimeError::ResultReader)?;
     let database = connect_database(&config).await?;
     database.apply_schema().await?;
-    let lifecycle = Lifecycle::default();
-    let api = tokio::net::TcpListener::bind(config.api.listen_address)
-        .await
-        .map_err(|_| RuntimeError::Listener)?;
-    let operator = tokio::net::TcpListener::bind(config.operator.listen_address)
-        .await
-        .map_err(|_| RuntimeError::Listener)?;
+    let readiness = Readiness::new();
+    let process = readiness.component("process");
+    let api = bind(config.api.listen_address).await?;
+    let operator = bind(config.operator.listen_address).await?;
     tracing::info!(
         api = %config.api.listen_address,
         operator = %config.operator.listen_address,
         "channel digest API started"
     );
-    serve_pair(
-        api,
-        crate::api::router(
-            database.pool().clone(),
-            config.service_secret().to_owned(),
-            config.limits.page_size,
-            config.limits.request_bytes,
-            result_reader,
-        ),
-        operator,
-        operator_router(lifecycle.clone()),
-        lifecycle,
-        Duration::from_millis(config.limits.shutdown_timeout_ms),
-    )
-    .await?;
+    let router = crate::api::router(
+        database.pool().clone(),
+        config.service_secret().to_owned(),
+        config.limits.page_size,
+        config.limits.request_bytes,
+        result_reader,
+    );
+    let servers = Servers::start([(api, router), (operator, operator_router(readiness))]);
+    process.ready();
+    stop.received().await;
+    process.down("draining");
+    servers.stop(shutdown_bound(&config)).await?;
     database.close().await;
     Ok(())
 }
 
-/// Runs the worker operator plane while dependencies remain unavailable.
+/// Runs the worker role until a termination signal.
+///
+/// The operator plane answers from the start. The provider, the reaper and the retention sweep do
+/// not wait for the bus; the relay and the consumers start with its first connection.
 ///
 /// # Errors
 ///
 /// Returns a safe storage, listener, signal, or drain failure.
 pub async fn run_worker(config: Config, session: SessionMaterial) -> Result<(), RuntimeError> {
+    let mut stop = StopSignal::install()?;
     let database = connect_database(&config).await?;
     database.apply_schema().await?;
-    let retention_counter = crate::RetentionCounter::new();
-    let provider_supervisor = ProviderSupervisor::new(
-        database.pool().clone(),
-        config.limits.source_count,
-        retention_counter.clone(),
-    );
-    let readiness = WorkerReadiness::new(provider_supervisor.state());
-    let lifecycle = Lifecycle {
-        worker: Some(readiness.clone()),
-        ..Lifecycle::default()
-    };
-    let operator = tokio::net::TcpListener::bind(config.operator.listen_address)
-        .await
-        .map_err(|_| RuntimeError::Listener)?;
-    let bus = config.bus.clone().ok_or(RuntimeError::Listener)?;
+    let readiness = Readiness::new();
+    let process = readiness.component("process");
+    let bus = readiness.component("bus");
+    let operator = bind(config.operator.listen_address).await?;
     tracing::info!(
         operator = %config.operator.listen_address,
         "channel digest worker started"
@@ -166,76 +103,121 @@ pub async fn run_worker(config: Config, session: SessionMaterial) -> Result<(), 
     crate::registration::enqueue_schedule_registration(database.pool(), config.schedule.as_ref())
         .await
         .map_err(|_| RuntimeError::Registration)?;
-    let retention = config.retention.ok_or(RuntimeError::Listener)?;
-    let (drain_tx, drain_rx) = watch::channel(false);
-    let server = tokio::spawn(serve(
-        operator,
-        operator_router(lifecycle.clone()).merge(crate::metrics_router(retention_counter.clone())),
-        drain_rx.clone(),
-    ));
-    let handler = crate::WorkerMessageHandler::new(
-        database.pool().clone(),
-        config
-            .schedule
-            .as_ref()
-            .map_or(crate::config::DEFAULT_SCHEDULE_LANGUAGE, |schedule| {
-                schedule.output_language
-            }),
-    );
-    let worker = tokio::spawn(async move {
-        Box::pin(crate::bus::supervise_bus(bus, handler, readiness, drain_rx)).await;
-        Ok::<(), RuntimeError>(())
-    });
-    let provider_config = config
+
+    let shutdown = CancellationToken::new();
+    let mut tasks = Supervisor::new(readiness.clone(), shutdown.clone());
+    let retention_counter = crate::RetentionCounter::new();
+    let outbox_gauge = OutboxGauge::default();
+    spawn_background(
+        &mut tasks,
+        &config,
+        &database,
+        session,
+        &retention_counter,
+        &outbox_gauge,
+    )?;
+    let router =
+        operator_router(readiness).merge(crate::metrics_router(retention_counter, outbox_gauge));
+    let servers = Servers::start([(operator, router)]);
+    process.ready();
+
+    let started = tokio::select! {
+        biased;
+        () = stop.received() => Ok(()),
+        started = start_bus(&mut tasks, &config, &database, &bus, &shutdown) => {
+            if started.is_ok() {
+                stop.received().await;
+            }
+            started
+        }
+    };
+    process.down("draining");
+    let bound = shutdown_bound(&config);
+    let (served, drained) = tokio::join!(servers.stop(bound), tasks.drain(bound));
+    started?;
+    served?;
+    drained.map_err(|_| RuntimeError::Drain)?;
+    database.close().await;
+    Ok(())
+}
+
+/// Waits for the first connection to the bus, and then starts the relay and the consumers.
+async fn start_bus(
+    tasks: &mut Supervisor,
+    config: &Config,
+    database: &Database,
+    component: &Component,
+    shutdown: &CancellationToken,
+) -> Result<(), RuntimeError> {
+    let bus = config.bus.as_ref().ok_or(RuntimeError::Listener)?;
+    let connect = || crate::connect(&bus.endpoint, bus.nkey_seed_path.as_deref());
+    let Some(client) = connect_when_up(component, shutdown, connect).await else {
+        return Ok(());
+    };
+    let language = config
+        .schedule
+        .as_ref()
+        .map_or(crate::config::DEFAULT_SCHEDULE_LANGUAGE, |schedule| {
+            schedule.output_language
+        });
+    let handler = WorkerMessageHandler::new(database.pool().clone(), language);
+    crate::bus::start(tasks, &client, &handler).map_err(|_| crate::DatabaseError::Schema)?;
+    Ok(())
+}
+
+/// Starts the tasks that do not need the bus.
+fn spawn_background(
+    tasks: &mut Supervisor,
+    config: &Config,
+    database: &Database,
+    session: SessionMaterial,
+    counter: &crate::RetentionCounter,
+    gauge: &OutboxGauge,
+) -> Result<(), RuntimeError> {
+    let pool = database.pool();
+    let api_id = config
         .provider
         .as_ref()
         .ok_or(RuntimeError::Listener)?
-        .clone();
-    let provider_drain = drain_tx.subscribe();
-    let provider = tokio::spawn(async move {
-        let connect = || {
-            MtProtoPublicChannelProvider::connect(
-                provider_config.api_id,
-                &session,
-                Duration::from_secs(5),
-            )
-        };
-        Box::pin(provider_supervisor.run(connect, provider_drain)).await;
-        Ok::<(), RuntimeError>(())
-    });
-    let reaper = tokio::spawn(supervise_reaper(
-        crate::Reaper::new(
-            database.pool().clone(),
-            Duration::from_secs(config.limits.run_deadline_seconds),
-        ),
-        drain_tx.subscribe(),
+        .api_id;
+    let session = Arc::new(session);
+    let provider = Arc::new(ProviderSupervisor::new(
+        pool.clone(),
+        config.limits.source_count,
+        counter.clone(),
     ));
-    let sweeper = crate::RetentionSweeper::new(
-        database.pool().clone(),
-        retention.body_days,
-        retention_counter,
-    );
-    let retention_task = tokio::spawn({
-        let drain = drain_tx.subscribe();
+    tasks.spawn("provider", move |attempt| {
+        let (provider, session) = (Arc::clone(&provider), Arc::clone(&session));
         async move {
-            crate::supervise_retention(
-                sweeper,
-                Duration::from_secs(retention.sweep_interval_seconds),
-                drain,
-            )
-            .await;
-            Ok::<(), RuntimeError>(())
+            let connect =
+                || MtProtoPublicChannelProvider::connect(api_id, &session, Duration::from_secs(5));
+            Box::pin(provider.run(connect, &attempt)).await;
+            Ok(())
         }
     });
-    shutdown_signal().await?;
-    lifecycle.begin_drain();
-    let _sent = drain_tx.send(true);
-    join_servers(
-        [server, worker, provider, reaper, retention_task],
-        Duration::from_millis(config.limits.shutdown_timeout_ms),
-    )
-    .await?;
-    database.close().await;
+
+    let reaper = crate::Reaper::new(
+        pool.clone(),
+        Duration::from_secs(config.limits.run_deadline_seconds),
+    );
+    tasks.spawn("run_reaper", move |attempt| reap(reaper.clone(), attempt));
+
+    let retention = config.retention.ok_or(RuntimeError::Listener)?;
+    let interval = Duration::from_secs(retention.sweep_interval_seconds);
+    let sweeper = RetentionSweeper::new(pool.clone(), retention.body_days, counter.clone());
+    tasks.spawn("retention", move |attempt| {
+        let sweeper = sweeper.clone();
+        async move {
+            attempt.component.ready();
+            crate::supervise_retention(sweeper, interval, attempt.shutdown).await;
+            Ok(())
+        }
+    });
+
+    let (gauge, pool) = (gauge.clone(), pool.clone());
+    tasks.spawn("outbox_gauge", move |attempt| {
+        gauge.clone().watch(pool.clone(), attempt)
+    });
     Ok(())
 }
 
@@ -244,17 +226,16 @@ const REAP_INTERVAL: Duration = Duration::from_secs(30);
 
 /// Fails overdue runs on its own task, so it keeps working while the provider or bus is down.
 ///
-/// It never touches readiness and logs only the count of failed runs and the class.
-async fn supervise_reaper(
-    reaper: crate::Reaper,
-    mut drain: watch::Receiver<bool>,
-) -> Result<(), RuntimeError> {
+/// A failed pass is tried again and does not touch readiness. It logs only the count of failed
+/// runs and the class.
+async fn reap(reaper: crate::Reaper, attempt: Attempt) -> Result<(), BoxError> {
+    attempt.component.ready();
     let mut tick = tokio::time::interval(REAP_INTERVAL);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         tokio::select! {
             biased;
-            _ = drain.changed() => return Ok(()),
+            () = attempt.shutdown.cancelled() => return Ok(()),
             _ = tick.tick() => match reaper.reap_once(jiff::Timestamp::now()).await {
                 Ok(0) => {}
                 Ok(count) => tracing::warn!(count, class = "deadline_exceeded", "failed overdue digest runs"),
@@ -262,6 +243,16 @@ async fn supervise_reaper(
             },
         }
     }
+}
+
+fn shutdown_bound(config: &Config) -> Duration {
+    Duration::from_millis(config.limits.shutdown_timeout_ms)
+}
+
+async fn bind(address: std::net::SocketAddr) -> Result<tokio::net::TcpListener, RuntimeError> {
+    tokio::net::TcpListener::bind(address)
+        .await
+        .map_err(|_| RuntimeError::Listener)
 }
 
 async fn connect_database(config: &Config) -> Result<Database, RuntimeError> {
@@ -274,22 +265,31 @@ async fn connect_database(config: &Config) -> Result<Database, RuntimeError> {
     .map_err(RuntimeError::Database)
 }
 
-fn operator_router(lifecycle: Lifecycle) -> Router {
+fn operator_router(readiness: Readiness) -> Router {
     Router::new()
         .route("/live", get(|| async { StatusCode::OK }))
         .route("/ready", get(ready))
-        .with_state(lifecycle)
+        .with_state(readiness)
         .layer(middleware::from_fn(no_store))
 }
 
-async fn ready(State(lifecycle): State<Lifecycle>) -> (StatusCode, String) {
-    let down = lifecycle.down();
+/// Answers with every reason against readiness, as one `<component>: <reason>` line each.
+async fn ready(State(readiness): State<Readiness>) -> (StatusCode, String) {
+    let down: String = readiness
+        .components()
+        .into_iter()
+        .filter_map(|(name, state)| match state {
+            ComponentState::Ready => None,
+            ComponentState::Down(reason) => Some(format!("{name}: {reason}\n")),
+            _ => Some(format!("{name}: unknown\n")),
+        })
+        .collect();
     let status = if down.is_empty() {
         StatusCode::OK
     } else {
         StatusCode::SERVICE_UNAVAILABLE
     };
-    (status, down.concat())
+    (status, down)
 }
 
 async fn no_store(request: axum::extract::Request, next: Next) -> Response {
@@ -300,60 +300,63 @@ async fn no_store(request: axum::extract::Request, next: Next) -> Response {
     response
 }
 
-async fn serve_pair(
-    first_listener: tokio::net::TcpListener,
-    first_router: Router,
-    second_listener: tokio::net::TcpListener,
-    second_router: Router,
-    lifecycle: Lifecycle,
-    shutdown_bound: Duration,
-) -> Result<(), RuntimeError> {
-    let (drain_tx, drain_rx) = watch::channel(false);
-    let first = tokio::spawn(serve(first_listener, first_router, drain_rx.clone()));
-    let second = tokio::spawn(serve(second_listener, second_router, drain_rx));
-    shutdown_signal().await?;
-    lifecycle.begin_drain();
-    let _sent = drain_tx.send(true);
-    join_servers([first, second], shutdown_bound).await
+/// The HTTP servers of a role.
+struct Servers {
+    stop: CancellationToken,
+    tasks: Vec<tokio::task::JoinHandle<std::io::Result<()>>>,
 }
 
-async fn serve(
-    listener: tokio::net::TcpListener,
-    router: Router,
-    mut drain: watch::Receiver<bool>,
-) -> Result<(), RuntimeError> {
-    axum::serve(listener, router)
-        .with_graceful_shutdown(async move {
-            while !*drain.borrow() {
-                if drain.changed().await.is_err() {
-                    break;
-                }
+impl Servers {
+    fn start<const N: usize>(servers: [(tokio::net::TcpListener, Router); N]) -> Self {
+        let stop = CancellationToken::new();
+        let tasks = servers
+            .into_iter()
+            .map(|(listener, router)| {
+                let stopped = stop.clone().cancelled_owned();
+                tokio::spawn(async move {
+                    axum::serve(listener, router)
+                        .with_graceful_shutdown(stopped)
+                        .await
+                })
+            })
+            .collect();
+        Self { stop, tasks }
+    }
+
+    /// Stops accepting, and waits up to `bound` for the requests in flight.
+    async fn stop(self, bound: Duration) -> Result<(), RuntimeError> {
+        self.stop.cancel();
+        tokio::time::timeout(bound, async move {
+            for task in self.tasks {
+                task.await
+                    .map_err(|_| RuntimeError::Drain)?
+                    .map_err(|_| RuntimeError::Listener)?;
             }
+            Ok(())
         })
         .await
-        .map_err(|_| RuntimeError::Listener)
+        .map_err(|_| RuntimeError::Drain)?
+    }
 }
 
-async fn join_servers<const N: usize>(
-    servers: [tokio::task::JoinHandle<Result<(), RuntimeError>>; N],
-    shutdown_bound: Duration,
-) -> Result<(), RuntimeError> {
-    tokio::time::timeout(shutdown_bound, async move {
-        for server in servers {
-            server.await.map_err(|_| RuntimeError::Drain)??;
+/// SIGTERM or SIGINT, caught from the start of the process on.
+struct StopSignal {
+    terminate: Signal,
+    interrupt: Signal,
+}
+
+impl StopSignal {
+    fn install() -> Result<Self, RuntimeError> {
+        Ok(Self {
+            terminate: signal(SignalKind::terminate()).map_err(|_| RuntimeError::Signal)?,
+            interrupt: signal(SignalKind::interrupt()).map_err(|_| RuntimeError::Signal)?,
+        })
+    }
+
+    async fn received(&mut self) {
+        tokio::select! {
+            _ = self.terminate.recv() => {}
+            _ = self.interrupt.recv() => {}
         }
-        Ok::<(), RuntimeError>(())
-    })
-    .await
-    .map_err(|_| RuntimeError::Drain)?
-}
-
-async fn shutdown_signal() -> Result<(), RuntimeError> {
-    let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
-        .map_err(|_| RuntimeError::Signal)?;
-    tokio::select! {
-        biased;
-        _ = terminate.recv() => Ok(()),
-        result = tokio::signal::ctrl_c() => result.map_err(|_| RuntimeError::Signal),
     }
 }

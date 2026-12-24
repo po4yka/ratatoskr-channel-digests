@@ -9,8 +9,22 @@ How the service reads public Telegram channels, turns their posts into a source 
 | API | `127.0.0.1:8098` | 9469 | the Knowledge result-reader secret; no provider credential and no session access |
 | Worker | none | 9470 | the Telegram session, the bus connection, the timers |
 
-- On a termination signal readiness fails at once. Both processes then drain and join their tasks within `RATATOSKR__LIMITS__SHUTDOWN_TIMEOUT_MS` (default 120000).
+- On a termination signal readiness fails at once. Both processes then drain and join their tasks within `RATATOSKR__LIMITS__SHUTDOWN_TIMEOUT_MS` (default 120000). A message or a run that is in process ends first. A process that does not finish in time aborts the rest and exits with an error.
 - Work that a restart interrupts continues from its stored checkpoint and has no double effect.
+
+- `/ready` of the operator port answers `200`, or `503` with one line `<component>: <reason>` for each component that is down.
+
+| Component | Role | Down with |
+|---|---|---|
+| `process` | both | `starting`, `draining` |
+| `bus` | worker | `disconnected` until the first connection; it does not follow the connection later |
+| `provider` | worker | `starting`, `unavailable`, `reauth_required` |
+| `outbox` | worker | `publish_failed` while the oldest message has 3 failed attempts, or has failed and is older than 300 seconds |
+| the name of each of the five durables | worker | the reasons of the last line |
+| `run_reaper`, `retention`, `outbox_gauge` | worker | the reasons of the last line |
+| every task | worker | `starting`, `restarting` after an error or a panic, `stopped` |
+
+- The outbox and the durables appear with the first connection to the bus. The crate `ratatoskr-service-runtime` runs the tasks of the worker, and its spec in `ratatoskr-contracts` has the delays and the other rules.
 
 Tests: `services/api/tests/boot.rs`, `services/worker/tests/boot.rs`.
 
@@ -37,9 +51,10 @@ Settings come from environment variables with the prefix `RATATOSKR__`. The key 
 
 - Both roles need `DATABASE__URL` and `AUTH__SERVICE_SECRET`. The API also needs `KNOWLEDGE__BASE_URL`, `KNOWLEDGE__RESULT_READER_SERVICE_SECRET`, `KNOWLEDGE__CONNECT_TIMEOUT_MS` (1 to 10000), `KNOWLEDGE__REQUEST_TIMEOUT_MS` (1 to 30000, not below the connect timeout) and `KNOWLEDGE__MAX_RESPONSE_BYTES` (1 to 65536). The worker also needs `PROVIDER__API_ID`, `PROVIDER__API_HASH`, `PROVIDER__SESSION_FILE`, `PROVIDER__SESSION_KEY_FILE` and `BUS__ENDPOINT`.
 - `API__LISTEN_ADDRESS`, `OPERATOR__LISTEN_ADDRESS` and `KNOWLEDGE__BASE_URL` accept only loopback addresses.
-- `LIMITS__CHANNEL_COUNT` (1 to 20), `LIMITS__SOURCE_BYTES` (1 to 16384) and `LIMITS__RETRY_ATTEMPTS` (1 to 10) are accepted and have no effect yet. The code uses the fixed limits of this document.
+- The limits of 20 channels and 16384 bytes for each post are fixed and have no key.
 - The database pool has 8 connections and an acquire timeout of 5 seconds.
 - `deploy/systemd/api.conf.example` and `deploy/systemd/worker.conf.example` load through the loader of their role and bind only ports of the deployment-target table. Both use the role `ratatoskr_channel_digests` on the database `ratatoskr`, port 5432, which `deploy/postgres/role.sql` creates.
+- `deploy/systemd/` has a unit for each role, and `deploy/sysusers.d/` its user: `ratatoskr-channel-digests-api`, and `ratatoskr-channel-digests` for the worker. The unit checks the configuration before each start. The API unit cannot see the session files and the bus seed.
 
 Tests: `tests/config.rs`, `tests/deployment_profile.rs`.
 
@@ -89,9 +104,9 @@ Tests: `tests/subscriptions.rs`, `tests/schema.rs`.
 
 ## Commands
 
-- The worker accepts only typed contract envelopes from Platform. The change, the inbox row and the operation report are committed together. A redelivery with the same message id or idempotency key has no second effect.
-- The twenty-first active subscription fails: the inbox row is `failed`, one `failed` report with `channel_digest.subscription_limit_reached` is queued, and the message is acknowledged.
-- An invalid run or subscription command can be reported when its envelope tenant is a user, its payload names an operation, and its payload owner is that tenant. Then the inbox row is `failed`, one `failed` report with `channel_digest.command_invalid`, not retryable, is queued, and the message is acknowledged.
+- The worker accepts only typed contract envelopes from Platform. The change, the inbox row and the operation report are committed together. A redelivery with the same message id or idempotency key has no second effect. The inbox keeps both for 8 days, one day more than the streams keep a message.
+- The twenty-first active subscription fails: the inbox row is `rejected`, one `failed` report with `channel_digest.subscription_limit_reached` is queued, and the message is acknowledged.
+- An invalid run or subscription command can be reported when its envelope tenant is a user, its payload names an operation, and its payload owner is that tenant. Then the inbox row is `rejected`, one `failed` report with `channel_digest.command_invalid`, not retryable, is queued, and the message is acknowledged.
 - A command that cannot be attributed, or that has a foreign producer, is terminated without a report.
 
 Tests: `tests/intake.rs`, `tests/worker_messages.rs`.
@@ -121,7 +136,7 @@ Tests: `tests/run_deadline.rs`.
 
 ### Schedule registration
 
-At start the worker queues one registration for the configured owner, cron and enablement. An unchanged configuration queues nothing. Without an owner nothing is registered. The service never sends a Telegram message itself.
+At start the worker queues one registration for the configured owner, cron and enablement. When the last registration in the outbox is the same, it queues nothing. The outbox keeps a published message for 7 days, so a later start sends the same registration again, and Platform changes nothing. Without an owner nothing is registered. The service never sends a Telegram message itself.
 
 Tests: `tests/registration.rs`.
 
@@ -215,10 +230,10 @@ Tests: `tests/operation_reports.rs`, `tests/incomplete_acquisition.rs`.
 
 ## Bus
 
-- Messages are contract `CommandEnvelope` and `EventEnvelope` values with the operation as correlation and the owner as tenant. A schedule registration has its own command as correlation, and a notification its own event. `Nats-Msg-Id` is the id of the outbox row, so a repeated publication is identical.
+- Messages are contract `CommandEnvelope` and `EventEnvelope` values with the operation as correlation and the owner as tenant. A schedule registration has its own command as correlation, and a notification its own event. The outbox stores the whole envelope, and its id is the `Nats-Msg-Id`, so a repeated publication is identical. The id of a recap request comes from its run, and the id of an operation report from the operation and the status, so neither is queued twice.
 - The worker connects with the seed named by `RATATOSKR__BUS__NKEY_SEED_PATH` when it is set. Its inbox prefix is `_INBOX_channel_digests`, and `deploy/nats/identity.conf` lets this identity subscribe to exactly `_INBOX_channel_digests.>`.
-- It uses five durable pull consumers, one of them for schedule occurrences. It checks them and never creates them. The worker is unready while one is absent or different.
-- A row that the broker does not acknowledge waits with a growing delay of up to 300 seconds and does not hold back the others.
+- It uses five durable pull consumers, one of them for schedule occurrences. It checks them and never creates them. The worker is unready while one is absent or different. Each durable gives one message at a time, and the five are read side by side.
+- A row that the broker does not acknowledge waits with a growing delay of up to 300 seconds and does not hold back the others. It is never given up, except a message that is larger than the broker accepts. `channel_digests_outbox_undeliverable` on `/metrics` counts those, and an operator must repair them.
 
 Tests: `services/worker/tests/authorized_bus.rs`, `services/worker/tests/boot.rs`.
 
@@ -258,6 +273,6 @@ Tests: `tests/privacy.rs`, `tests/retention_worker.rs`, `tests/manifest_retentio
 
 ## Schema
 
-The one current schema `channel_digests` holds the last answer of Telegram about the session, channels, subscriptions, post revisions, runs, manifests with their sources, results, inbox, outbox and leases. A terminal run never changes its state.
+The one current schema `channel_digests` holds the last answer of Telegram about the session, channels, subscriptions, post revisions, runs, manifests with their sources, results, leases, and the `outbox` and the `inbox` of `ratatoskr-service-runtime`. A terminal run never changes its state.
 
 Tests: `tests/schema.rs`.

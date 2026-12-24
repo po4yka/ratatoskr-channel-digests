@@ -7,9 +7,9 @@ use std::time::Duration;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use ratatoskr_channel_digests::{
-    Database, RetentionCounter, RetentionSweeper, metrics_router, supervise_retention,
+    Database, OutboxGauge, RetentionCounter, RetentionSweeper, metrics_router, supervise_retention,
 };
-use tokio::sync::watch;
+use tokio_util::sync::CancellationToken;
 use tower::ServiceExt as _;
 use tracing_subscriber::fmt::MakeWriter;
 use uuid::Uuid;
@@ -89,12 +89,12 @@ async fn the_supervisor_sweeps_on_its_own_timer_and_logs_only_a_count() -> TestR
     let now = fixed_now()?;
     let old = insert(&database, channel, 1, now, 40).await?;
     let counter = RetentionCounter::new();
-    let (drain_tx, drain_rx) = watch::channel(false);
+    let shutdown = CancellationToken::new();
     // No provider and no bus exist here: the sweep must not depend on either.
     let supervisor = tokio::spawn(supervise_retention(
         RetentionSweeper::new(database.pool().clone(), BODY_DAYS, counter.clone()),
         Duration::from_millis(50),
-        drain_rx,
+        shutdown.clone(),
     ));
 
     let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
@@ -111,7 +111,7 @@ async fn the_supervisor_sweeps_on_its_own_timer_and_logs_only_a_count() -> TestR
         row(&database, old).await?.0,
         "the old body is null after the timer swept"
     );
-    let _sent = drain_tx.send(true);
+    shutdown.cancel();
     tokio::time::timeout(Duration::from_secs(5), supervisor).await??;
     let text = logs.text();
     assert!(
@@ -129,7 +129,7 @@ async fn the_counter_is_served_in_the_prometheus_text_format() -> TestResult {
     let counter = RetentionCounter::new();
     counter.add_bodies(7);
     counter.add_manifests(3);
-    let response = metrics_router(counter)
+    let response = metrics_router(counter, OutboxGauge::default())
         .oneshot(Request::builder().uri("/metrics").body(Body::empty())?)
         .await?;
 
@@ -165,7 +165,7 @@ async fn seeded() -> Result<(Database, Uuid), Box<dyn std::error::Error>> {
                   channel_digests.digest_manifests,
                   channel_digests.post_revisions, channel_digests.subscriptions,
                   channel_digests.channels, channel_digests.digest_runs,
-                  channel_digests.inbox_messages, channel_digests.outbox_messages,
+                  channel_digests.inbox, channel_digests.outbox,
                   channel_digests.leases cascade",
     )
     .execute(database.pool())
@@ -252,4 +252,35 @@ impl<'a> MakeWriter<'a> for LogCapture {
     fn make_writer(&'a self) -> Self::Writer {
         self.clone()
     }
+}
+
+#[tokio::test]
+async fn the_metrics_count_the_messages_that_the_relay_gave_up() -> TestResult {
+    let (database, _channel) = seeded().await?;
+    let gauge = OutboxGauge::default();
+    assert_eq!(gauge.render(), "", "nothing is known before the first read");
+    sqlx::query(
+        "insert into channel_digests.outbox (message_id, subject, payload, undeliverable_at, last_error)
+         values ($1, 'evt.platform.operation.reported.v1', '{}', now(), 'payload_too_large'),
+                ($2, 'evt.platform.operation.reported.v1', '{}', null, null)",
+    )
+    .bind(Uuid::now_v7())
+    .bind(Uuid::now_v7())
+    .execute(database.pool())
+    .await?;
+
+    gauge.refresh(database.pool()).await?;
+
+    let response = metrics_router(RetentionCounter::new(), gauge)
+        .oneshot(Request::builder().uri("/metrics").body(Body::empty())?)
+        .await?;
+    let bytes = axum::body::to_bytes(response.into_body(), 4_096).await?;
+    let text = String::from_utf8(bytes.to_vec())?;
+    assert!(
+        text.lines()
+            .any(|line| line == "channel_digests_outbox_undeliverable 1"),
+        "{text}"
+    );
+    database.close().await;
+    Ok(())
 }

@@ -9,7 +9,7 @@ use ratatoskr_channel_digests::{
 use ratatoskr_operation_contracts::PlatformScheduleRegistrationRequested;
 use uuid::Uuid;
 
-const REGISTRATION: &str = "platform.schedule.registration_requested.v1";
+const REGISTRATION: &str = "cmd.platform.schedule.registration_requested.v1";
 
 #[tokio::test]
 async fn registration_row_is_enqueued_once_per_distinct_configuration()
@@ -66,27 +66,25 @@ async fn registration_row_is_enqueued_once_per_distinct_configuration()
     );
     assert_eq!(rows(database.pool()).await?.len(), 2);
 
-    sqlx::query(
-        "update channel_digests.outbox_messages set published_at = now() where subject = $1",
-    )
-    .bind(REGISTRATION)
-    .execute(database.pool())
-    .await?;
+    sqlx::query("update channel_digests.outbox set published_at = now() where subject = $1")
+        .bind(REGISTRATION)
+        .execute(database.pool())
+        .await?;
     assert_eq!(
         enqueue_schedule_registration(database.pool(), Some(&daily)).await?,
         RegistrationOutcome::Enqueued,
         "returning to an earlier configuration must register it again, Platform holds the later one"
     );
     let pending: (i64, i64) = sqlx::query_as(
-        "select count(*), count(*) filter (where published_at is null) from channel_digests.outbox_messages where subject = $1",
+        "select count(*), count(*) filter (where published_at is null) from channel_digests.outbox where subject = $1",
     )
     .bind(REGISTRATION)
     .fetch_one(database.pool())
     .await?;
     assert_eq!(
         pending,
-        (2, 1),
-        "the earlier row is queued again, not duplicated"
+        (3, 1),
+        "the earlier configuration is queued as a new command"
     );
     database.close().await;
     Ok(())
@@ -113,7 +111,7 @@ async fn fresh_database() -> Result<Database, Box<dyn std::error::Error>> {
                   channel_digests.digest_manifests,
                   channel_digests.post_revisions, channel_digests.subscriptions,
                   channel_digests.channels, channel_digests.digest_runs,
-                  channel_digests.inbox_messages, channel_digests.outbox_messages,
+                  channel_digests.inbox, channel_digests.outbox,
                   channel_digests.leases cascade",
     )
     .execute(database.pool())
@@ -123,7 +121,7 @@ async fn fresh_database() -> Result<Database, Box<dyn std::error::Error>> {
 
 async fn rows(pool: &sqlx::PgPool) -> Result<Vec<(serde_json::Value, Uuid)>, sqlx::Error> {
     sqlx::query_as(
-        "select payload, owner_id from channel_digests.outbox_messages where subject = $1 order by created_at, outbox_id",
+        "select payload->'payload', substr(payload->>'tenant_id', 6)::uuid from channel_digests.outbox where subject = $1 order by position",
     )
     .bind(REGISTRATION)
     .fetch_all(pool)
