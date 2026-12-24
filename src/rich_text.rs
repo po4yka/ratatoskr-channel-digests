@@ -11,21 +11,23 @@ use grammers_client::tl::enums::{
 /// The deepest nesting of blocks and texts that is read.
 const MAX_DEPTH: usize = 64;
 
-/// The text of a rich message, and whether some of it is missing.
-#[derive(Debug, Default, PartialEq, Eq)]
-pub(crate) struct PlainText {
-    pub(crate) text: String,
-    pub(crate) truncated: bool,
+/// The text of a post, and whether some of it is missing.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PostText {
+    /// The text that Telegram gave, as plain text.
+    pub text: String,
+    /// Whether the post has text that is not in `text`.
+    pub truncated: bool,
 }
 
 /// Renders `message` with an empty line between two blocks.
-pub(crate) fn plain_text(message: &RichMessage) -> PlainText {
+pub(crate) fn plain_text(message: &RichMessage) -> PostText {
     let RichMessage::Message(message) = message;
     let mut reader = Reader {
         truncated: message.part,
     };
     let text = reader.blocks(&message.blocks, 0);
-    PlainText {
+    PostText {
         text,
         truncated: reader.truncated,
     }
@@ -376,7 +378,7 @@ mod tests {
         );
         assert_eq!(
             plain_text(&rich),
-            PlainText {
+            PostText {
                 text: "Heading\n\nRead this page.\n\n- one\n- two\n\n3. first\n4. second"
                     .to_owned(),
                 truncated: false,
@@ -420,7 +422,7 @@ mod tests {
         );
         assert_eq!(
             plain_text(&rich),
-            PlainText {
+            PostText {
                 text: "a | b\n\nWhat the picture shows\n\nMore\n\nHidden text".to_owned(),
                 truncated: false,
             }
@@ -436,7 +438,7 @@ mod tests {
         unknown.push(PageBlock::Unsupported);
         assert_eq!(
             plain_text(&message(false, unknown)),
-            PlainText {
+            PostText {
                 text: "The begin".to_owned(),
                 truncated: true,
             }

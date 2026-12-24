@@ -28,13 +28,13 @@ grammers-session = { version = "0.12.0", default-features = false, features = ["
 jiff = "1.1.1"
 # grammers 0.12 returns jiff 0.2 timestamps; only `src/provider.rs` touches this major.
 jiff02 = { package = "jiff", version = "0.2.46" }
-ratatoskr-channel-digest-contracts = { git = "https://github.com/po4yka/ratatoskr-contracts.git", rev = "3f09d3dba65ec74a8ed434bce2c76ffdbeb46c34" }
-ratatoskr-error-contracts = { git = "https://github.com/po4yka/ratatoskr-contracts.git", rev = "3f09d3dba65ec74a8ed434bce2c76ffdbeb46c34" }
-ratatoskr-event-envelope = { git = "https://github.com/po4yka/ratatoskr-contracts.git", rev = "3f09d3dba65ec74a8ed434bce2c76ffdbeb46c34" }
-ratatoskr-identifiers = { git = "https://github.com/po4yka/ratatoskr-contracts.git", rev = "3f09d3dba65ec74a8ed434bce2c76ffdbeb46c34" }
-ratatoskr-notification-contracts = { git = "https://github.com/po4yka/ratatoskr-contracts.git", rev = "3f09d3dba65ec74a8ed434bce2c76ffdbeb46c34" }
-ratatoskr-operation-contracts = { git = "https://github.com/po4yka/ratatoskr-contracts.git", rev = "3f09d3dba65ec74a8ed434bce2c76ffdbeb46c34" }
-ratatoskr-service-runtime = { git = "https://github.com/po4yka/ratatoskr-contracts.git", rev = "3f09d3dba65ec74a8ed434bce2c76ffdbeb46c34" }
+ratatoskr-channel-digest-contracts = { git = "https://github.com/po4yka/ratatoskr-contracts.git", rev = "c60d3f803a79c3a164eee8dbca819b1091c37b14" }
+ratatoskr-error-contracts = { git = "https://github.com/po4yka/ratatoskr-contracts.git", rev = "c60d3f803a79c3a164eee8dbca819b1091c37b14" }
+ratatoskr-event-envelope = { git = "https://github.com/po4yka/ratatoskr-contracts.git", rev = "c60d3f803a79c3a164eee8dbca819b1091c37b14" }
+ratatoskr-identifiers = { git = "https://github.com/po4yka/ratatoskr-contracts.git", rev = "c60d3f803a79c3a164eee8dbca819b1091c37b14" }
+ratatoskr-notification-contracts = { git = "https://github.com/po4yka/ratatoskr-contracts.git", rev = "c60d3f803a79c3a164eee8dbca819b1091c37b14" }
+ratatoskr-operation-contracts = { git = "https://github.com/po4yka/ratatoskr-contracts.git", rev = "c60d3f803a79c3a164eee8dbca819b1091c37b14" }
+ratatoskr-service-runtime = { git = "https://github.com/po4yka/ratatoskr-contracts.git", rev = "c60d3f803a79c3a164eee8dbca819b1091c37b14" }
 # No TLS feature, on purpose: the only HTTP client talks plain HTTP to a loopback service, and
 # `src/config.rs` refuses any other address. A future non-loopback client must add TLS with
 # compiled-in roots.

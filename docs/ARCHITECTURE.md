@@ -15,11 +15,11 @@ Both processes load configuration through `Config::load` (`src/config.rs`) with 
 - `session.rs` — the fail-closed encrypted MTProto session boundary; only constructed for the worker.
 - `provider.rs` — the narrow public-channel provider capability (`PublicChannelProvider`) and its grammers-backed implementation; accepts only canonical usernames.
 - `provider_supervision.rs`, `provider_status.rs` — keep the provider connection, stop calling Telegram when it refuses the session, store that answer, and queue one notification for each owner with an active subscription in the same transaction.
-- `rich_text.rs` — turns the blocks of a rich message into plain text and says when text is missing.
+- `rich_text.rs` — turns the blocks of a rich message into plain text and says when text is missing; `acquisition.rs` asks Telegram for the rest.
 - `subscriptions.rs` — owner-scoped subscription persistence backed by `channel_digests.set_subscription`.
 - `acquisition.rs`, `revisions.rs` — bounded, restart-safe channel paging and immutable content-digest revision persistence.
 - `runs.rs`, `executor.rs` — deterministic run/window state and the durable provider-to-manifest execution path, including lease-based restart safety.
-- `manifest.rs` — builds the contract `ChannelDigestManifest` from the selected revisions, renders its canonical text, and takes the SHA-256 of that exact text; the stored text is what the API serves, and it returns the distinct `(channel, message)` pairs the manifest holds so that `coordinator.rs` can record them with the manifest.
+- `manifest.rs` — builds the contract `ChannelDigestManifest` from the selected revisions, renders its canonical text, cuts the longest posts with a mark when that text is too large (`beginning.rs` finds the place of a cut), and takes the SHA-256 of that exact text; the stored text is what the API serves, and it returns the distinct `(channel, message)` pairs the manifest holds so that `coordinator.rs` can record them with the manifest.
 - `reports.rs` — the typed `OperationReported` builder; every report is validated and queued in the transaction of the state it reports.
 - `reaper.rs` — the run deadline reaper: fails runs that stayed non-terminal past the deadline and reports their on-demand operations in the same transaction.
 - `registration.rs` — queues the daily-digest schedule registration command at worker start.

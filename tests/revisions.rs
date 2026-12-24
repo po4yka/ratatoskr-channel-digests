@@ -74,6 +74,7 @@ async fn a_withdrawn_revision_is_never_selected_for_a_manifest()
             channel_id,
             provider_message_id: 5,
             body: "withdrawn but still holding its body",
+            truncated: false,
             canonical_link: "https://t.me/selection_filter/5",
             published_at: "2026-08-28T12:00:00Z",
             observed_at: "2026-08-28T12:01:00Z",
@@ -180,7 +181,7 @@ async fn append(
 ) -> Result<Uuid, sqlx::Error> {
     let digest = digest_pair.repeat(32);
     let row: (Uuid,) = sqlx::query_as(
-        "select channel_digests.append_revision($1, $2, $3, $4, $5, $6, $7::timestamptz, $8::timestamptz)",
+        "select channel_digests.append_revision($1, $2, $3, $4, $5, false, $6, $7::timestamptz, $8::timestamptz)",
     )
     .bind(Uuid::now_v7())
     .bind(channel_id)

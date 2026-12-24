@@ -7,8 +7,9 @@ use std::time::Duration;
 use sha2::{Digest as _, Sha256};
 use uuid::Uuid;
 
+use crate::beginning::beginning;
 use crate::{
-    ObservedRevision, ProvedIdRange, ProviderError, ProviderPage, ProviderPost,
+    ObservedRevision, PostText, ProvedIdRange, ProviderError, ProviderPage, ProviderPost,
     PublicChannelProvider, PublicChannelUsername, RetentionCounter, RevisionRepository,
 };
 
@@ -64,7 +65,8 @@ pub struct AcquisitionEngine<P> {
 
 type StoredCheckpoint = (Option<String>, Option<i64>, i64, i64, bool, bool);
 
-/// The longest text of one post that is stored, in bytes. The contract allows no more.
+/// The longest text of one post that is stored, in bytes. The contract allows no more, and a
+/// longer post is stored with its beginning and a mark.
 const MAX_BODY_BYTES: usize = 16_384;
 
 /// How far the walk through one channel has come.
@@ -74,7 +76,7 @@ struct Walk {
     before: Option<i64>,
     pages: usize,
     revisions: usize,
-    /// Whether a post of the window has text that could not be stored whole.
+    /// Whether a post of the window has text, and Telegram gave nothing of it.
     unread: bool,
     /// Whether a whole text could not be fetched, so that this execution asks for no other one.
     whole_text_failed: bool,
@@ -193,7 +195,8 @@ impl<P: PublicChannelProvider> AcquisitionEngine<P> {
     ///
     /// Pages arrive newest first, so a post published before the window start proves every later
     /// one older. The page is still stored in full: its other posts may lie inside the window. A
-    /// post of the window whose text cannot be stored whole is not stored, and `walk` says so.
+    /// post of the window whose text cannot be had whole is stored with its beginning and a mark. A
+    /// post with text that gave none of it is not stored, and `walk` says so.
     async fn store_page(
         &self,
         request: &AcquisitionRequest<'_>,
@@ -219,21 +222,16 @@ impl<P: PublicChannelProvider> AcquisitionEngine<P> {
             if published >= end {
                 continue;
             }
-            let body = if post.truncated {
-                match self.whole_text(channel, post.message_id, walk).await {
-                    Ok(text) => text,
-                    Err(wait) => return Ok(StoredPage::FloodWait(wait)),
-                }
-            } else {
-                Some(Cow::Borrowed(post.body.as_str()))
+            let (text, missing) = match self.fullest_text(channel, post, walk).await {
+                Ok(fullest) => fullest,
+                Err(wait) => return Ok(StoredPage::FloodWait(wait)),
             };
-            let Some(body) = body.filter(|body| body.len() <= MAX_BODY_BYTES) else {
-                walk.unread = true;
-                continue;
-            };
-            if body.is_empty() {
+            if text.is_empty() {
+                walk.unread |= missing;
                 continue;
             }
+            let body = beginning(&text, MAX_BODY_BYTES);
+            let truncated = missing || body.len() < text.len();
             let digest = Sha256::digest(body.as_bytes());
             if seen.insert((post.message_id, digest.to_vec())) {
                 let canonical_link =
@@ -242,7 +240,8 @@ impl<P: PublicChannelProvider> AcquisitionEngine<P> {
                     .append(&ObservedRevision {
                         channel_id: request.channel_id,
                         provider_message_id: post.message_id,
-                        body: &body,
+                        body,
+                        truncated,
                         canonical_link: &canonical_link,
                         published_at: &post.published_at,
                         observed_at: request.window_end,
@@ -257,34 +256,41 @@ impl<P: PublicChannelProvider> AcquisitionEngine<P> {
         })
     }
 
-    /// Fetches the whole text of a truncated post, or nothing when it cannot be had.
+    /// The most text of `post` that can be had, and whether some of it is still missing.
     ///
-    /// The first failure ends the attempts of this execution, so that a provider that does not
-    /// answer costs one time limit and not one for each post.
+    /// Only a post that the page gave truncated costs a request. The first failure ends the
+    /// attempts of this execution, so that a provider that does not answer costs one time limit
+    /// and not one for each post.
     ///
     /// # Errors
     ///
     /// Returns the flood wait that Telegram asks for.
-    async fn whole_text(
+    async fn fullest_text<'p>(
         &self,
         channel: &P::Channel,
-        message_id: i64,
+        post: &'p ProviderPost,
         walk: &mut Walk,
-    ) -> Result<Option<Cow<'static, str>>, Duration> {
-        if walk.whole_text_failed {
-            return Ok(None);
+    ) -> Result<(Cow<'p, str>, bool), Duration> {
+        let given = Cow::Borrowed(post.body.as_str());
+        if !post.truncated || walk.whole_text_failed {
+            return Ok((given, post.truncated));
         }
         let fetched = tokio::time::timeout(
             self.request_timeout,
-            self.provider.fetch_whole_text(channel, message_id),
+            self.provider.fetch_whole_text(channel, post.message_id),
         )
         .await;
         match fetched {
-            Ok(Ok(text)) => Ok(text.map(Cow::Owned)),
+            Ok(Ok(Some(PostText { text, truncated })))
+                if !truncated || text.len() > given.len() =>
+            {
+                Ok((Cow::Owned(text), truncated))
+            }
+            Ok(Ok(_)) => Ok((given, true)),
             Ok(Err(ProviderError::FloodWait(wait))) => Err(wait),
             Ok(Err(_)) | Err(_) => {
                 walk.whole_text_failed = true;
-                Ok(None)
+                Ok((given, true))
             }
         }
     }

@@ -135,7 +135,7 @@ impl DigestCoordinator {
             .await
             .map_err(|_| CoordinatorError::Storage)?;
         let inserted: Option<(Uuid,)> = sqlx::query_as(
-            "insert into channel_digests.digest_manifests (manifest_id, run_id, owner_id, sha256, source_count, channel_count, canonical_text) values ($1, $2, $3, $4, $5, $6, $7) on conflict (run_id) do nothing returning manifest_id",
+            "insert into channel_digests.digest_manifests (manifest_id, run_id, owner_id, sha256, source_count, channel_count, truncated_count, canonical_text) values ($1, $2, $3, $4, $5, $6, $7, $8) on conflict (run_id) do nothing returning manifest_id",
         )
         .bind(manifest.manifest_id)
         .bind(manifest.run_id)
@@ -143,6 +143,7 @@ impl DigestCoordinator {
         .bind(&manifest.sha256)
         .bind(i32::try_from(manifest.source_count).map_err(|_| CoordinatorError::Invalid)?)
         .bind(i32::try_from(manifest.channel_count).map_err(|_| CoordinatorError::Invalid)?)
+        .bind(i32::try_from(manifest.truncated_count).map_err(|_| CoordinatorError::Invalid)?)
         .bind(&manifest.text)
         .fetch_optional(&mut *transaction)
         .await

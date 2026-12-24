@@ -230,6 +230,59 @@ async fn scheduled_run_from_an_occurrence_executes_and_commits_a_manifest()
     Ok(())
 }
 
+#[tokio::test]
+async fn a_long_post_reaches_the_manifest_with_a_mark_and_leaves_the_run_complete() -> TestResult {
+    let logs = LogCapture::default();
+    let _guard = tracing::subscriber::set_default(
+        tracing_subscriber::fmt()
+            .with_writer(logs.clone())
+            .with_ansi(false)
+            .finish(),
+    );
+    let url = std::env::var("CHANNEL_DIGEST_TEST_DATABASE_URL")?;
+    let database = Database::connect(&url, 3, Duration::from_secs(2)).await?;
+    database.apply_schema().await?;
+    reset_state(database.pool()).await?;
+    let owner = Uuid::now_v7();
+    SubscriptionRepository::new(database.pool().clone())
+        .set(owner, "executor_channel", true, "2026-08-28T09:00:00Z")
+        .await?;
+    let run_id = accept_run(database.pool(), owner, "long").await?;
+    let page = ProviderPage {
+        posts: vec![ProviderPost {
+            message_id: 17,
+            body: "a".repeat(20_000),
+            published_at: "2026-08-29T09:00:00Z".to_owned(),
+            deleted: false,
+            truncated: false,
+        }],
+        next_before_message_id: None,
+    };
+
+    RunExecutor::new(
+        database.pool().clone(),
+        FakeProvider(Mutex::new(Some(page))),
+    )
+    .execute_one()
+    .await?;
+
+    let run: (String, bool, i32, bool) = sqlx::query_as(
+        "select r.state, r.acquisition_incomplete, m.truncated_count,
+                (m.canonical_text::jsonb #> '{sources,0,content_truncated}') = 'true'::jsonb
+         from channel_digests.digest_runs r
+         join channel_digests.digest_manifests m using (run_id) where r.run_id = $1",
+    )
+    .bind(run_id)
+    .fetch_one(database.pool())
+    .await?;
+    assert_eq!(run, ("waiting_recap".into(), false, 1, true));
+    let logs = logs.text();
+    assert!(logs.contains("digest_posts_truncated"), "{logs}");
+    assert!(logs.contains("truncated=1"), "{logs}");
+    database.close().await;
+    Ok(())
+}
+
 async fn reset_state(pool: &sqlx::PgPool) -> Result<(), sqlx::Error> {
     sqlx::query(
         "truncate channel_digests.digest_results, channel_digests.digest_manifest_sources,

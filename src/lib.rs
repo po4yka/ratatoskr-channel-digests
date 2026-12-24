@@ -5,6 +5,7 @@
 
 mod acquisition;
 mod api;
+mod beginning;
 mod bus;
 mod config;
 mod coordinator;
@@ -62,6 +63,7 @@ pub use retention::{
 pub use revisions::{
     ObservedRevision, ProvedIdRange, RevisionError, RevisionRepository, Withdrawn,
 };
+pub use rich_text::PostText;
 pub use runs::{DigestRun, RunError, RunRepository, RunState, RunTrigger};
 pub use runtime::{RuntimeError, run_api, run_worker};
 pub use session::{SessionError, SessionMaterial};

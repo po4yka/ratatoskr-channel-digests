@@ -12,6 +12,8 @@ pub struct ObservedRevision<'a> {
     pub provider_message_id: i64,
     /// Normalized UTF-8 body held only in owned storage.
     pub body: &'a str,
+    /// Whether the post has text that is not in `body`.
+    pub truncated: bool,
     /// Redirect-free public message link.
     pub canonical_link: &'a str,
     /// Provider publication instant.
@@ -65,19 +67,23 @@ impl RevisionRepository {
 
     /// Appends changed normalized bytes and converges duplicate observations.
     ///
+    /// A truncated body that is only the beginning of the latest stored text says less than that
+    /// text, so it appends nothing.
+    ///
     /// # Errors
     ///
     /// Returns a content-free storage class on any database rejection.
     pub async fn append(&self, observed: &ObservedRevision<'_>) -> Result<Uuid, RevisionError> {
         let digest = sha256_hex(observed.body.as_bytes());
         let row: (Uuid,) = sqlx::query_as(
-            "select channel_digests.append_revision($1, $2, $3, $4, $5, $6, $7::timestamptz, $8::timestamptz)",
+            "select channel_digests.append_revision($1, $2, $3, $4, $5, $6, $7, $8::timestamptz, $9::timestamptz)",
         )
         .bind(Uuid::now_v7())
         .bind(observed.channel_id)
         .bind(observed.provider_message_id)
         .bind(digest)
         .bind(observed.body)
+        .bind(observed.truncated)
         .bind(observed.canonical_link)
         .bind(observed.published_at)
         .bind(observed.observed_at)

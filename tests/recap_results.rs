@@ -284,6 +284,7 @@ fn build_manifest(
             published_at: "2026-08-20T12:00:00Z".into(),
             canonical_link: "https://t.me/example_channel/42".into(),
             body: body.into(),
+            truncated: false,
             revision_index: 1,
         }],
     )?)

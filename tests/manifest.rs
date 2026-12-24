@@ -102,6 +102,7 @@ fn source(message_id: i64, username: &str, channel_id: Uuid) -> ManifestSource {
         published_at: "2026-08-20T12:00:00Z".to_owned(),
         canonical_link: format!("https://t.me/{username}/{message_id}"),
         body,
+        truncated: false,
         revision_index: 1,
     }
 }
@@ -225,6 +226,7 @@ async fn seed_revisions(
                 channel_id: channel,
                 provider_message_id: message_id,
                 body,
+                truncated: false,
                 canonical_link: &format!("https://t.me/{username}/{message_id}"),
                 published_at,
                 observed_at,
