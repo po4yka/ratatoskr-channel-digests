@@ -276,7 +276,9 @@ async fn the_worker_completes_jetstream_requests_under_its_inbox_prefix() -> Tes
     let mut own = client.subscribe(format!("{INBOX_PREFIX}.probe")).await?;
     let mut shared = client.subscribe("_INBOX.probe").await?;
     let mut neighbour = client.subscribe("_INBOX_knowledge.probe").await?;
-    client.flush().await?;
+    // The probes go out on another connection, and `flush` only writes to the socket. The broker reads
+    // one connection in order, so its answer to this request proves that it has read the subscriptions.
+    runs.get_info().await?;
     for subject in [
         format!("{INBOX_PREFIX}.probe"),
         "_INBOX.probe".to_owned(),
