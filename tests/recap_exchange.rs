@@ -34,6 +34,7 @@ async fn non_empty_manifest_publishes_one_body_free_recap_request()
             published_at: "2026-08-20T12:00:00Z".into(),
             canonical_link: "https://t.me/example_channel/42".into(),
             body: marker.clone(),
+            truncated: false,
             revision_index: 1,
         }],
     )?;

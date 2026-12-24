@@ -1,4 +1,4 @@
-//! A post whose text cannot be stored whole is never dropped without a mark on the run.
+//! A post whose text cannot be stored whole keeps its beginning with a mark.
 
 use std::collections::VecDeque;
 use std::future::{Future, ready};
@@ -6,8 +6,8 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use ratatoskr_channel_digests::{
-    AcquisitionEngine, AcquisitionError, AcquisitionRequest, Database, ProviderError, ProviderPage,
-    ProviderPost, PublicChannelProvider, PublicChannelUsername, RevisionRepository,
+    AcquisitionEngine, AcquisitionError, AcquisitionRequest, Database, PostText, ProviderError,
+    ProviderPage, ProviderPost, PublicChannelProvider, PublicChannelUsername, RevisionRepository,
 };
 use uuid::Uuid;
 
@@ -21,7 +21,7 @@ const LIMIT: usize = 16_384;
 /// Answers with its pages in order, and with one answer for every whole text.
 struct Channel {
     pages: Mutex<VecDeque<Result<ProviderPage, ProviderError>>>,
-    whole_text: Result<Option<String>, ProviderError>,
+    whole_text: Result<Option<PostText>, ProviderError>,
     whole_text_calls: Mutex<Vec<i64>>,
 }
 
@@ -34,7 +34,7 @@ impl Channel {
         }
     }
 
-    fn with_whole_text(mut self, answer: Result<Option<String>, ProviderError>) -> Self {
+    fn with_whole_text(mut self, answer: Result<Option<PostText>, ProviderError>) -> Self {
         self.whole_text = answer;
         self
     }
@@ -74,7 +74,7 @@ impl PublicChannelProvider for Channel {
         &self,
         (): &(),
         message_id: i64,
-    ) -> impl Future<Output = Result<Option<String>, ProviderError>> + Send {
+    ) -> impl Future<Output = Result<Option<PostText>, ProviderError>> + Send {
         if let Ok(mut calls) = self.whole_text_calls.lock() {
             calls.push(message_id);
         }
@@ -83,11 +83,16 @@ impl PublicChannelProvider for Channel {
 }
 
 #[tokio::test]
-async fn a_post_over_the_limit_makes_the_acquisition_incomplete() -> TestResult {
+async fn a_post_over_the_limit_is_stored_with_its_beginning_and_a_mark() -> TestResult {
     let (database, request) = fresh_channel().await?;
     let channel = Channel::new([Ok(page(
         vec![
-            post(3, &"a".repeat(LIMIT + 1), IN_WINDOW),
+            post(4, &format!("a{}", "ж".repeat(LIMIT)), IN_WINDOW),
+            post(
+                3,
+                &format!("{}. {}", "a".repeat(10_000), "b".repeat(LIMIT)),
+                IN_WINDOW,
+            ),
             post(2, &"b".repeat(LIMIT), IN_WINDOW),
         ],
         None,
@@ -95,8 +100,20 @@ async fn a_post_over_the_limit_makes_the_acquisition_incomplete() -> TestResult 
 
     let report = engine(&database, &channel).execute(&request).await?;
 
-    assert!(report.partial, "the text of post 3 is not read");
-    assert_eq!(stored(&database, &request).await?, [(2, "b".repeat(LIMIT))]);
+    assert!(
+        !report.partial,
+        "each post is there and says what it misses"
+    );
+    assert_eq!(
+        stored(&database, &request).await?,
+        [
+            (2, "b".repeat(LIMIT), false),
+            // The cut is at the last end of a sentence, if there is one in the second half.
+            (3, format!("{}.", "a".repeat(10_000)), true),
+            // Without one it is between two characters: `ж` has two bytes.
+            (4, format!("a{}", "ж".repeat(LIMIT / 2 - 1)), true),
+        ]
+    );
     database.close().await;
     Ok(())
 }
@@ -129,10 +146,7 @@ async fn a_long_or_truncated_post_outside_the_window_changes_nothing() -> TestRe
 async fn an_unread_post_stays_known_after_a_flood_wait() -> TestResult {
     let (database, request) = fresh_channel().await?;
     let channel = Channel::new([
-        Ok(page(
-            vec![post(9, &"a".repeat(LIMIT + 1), IN_WINDOW)],
-            Some(9),
-        )),
+        Ok(page(vec![truncated(9, "", IN_WINDOW)], Some(9))),
         Err(ProviderError::FloodWait(Duration::from_secs(1))),
         Ok(page(vec![post(8, "the next page", IN_WINDOW)], None)),
     ]);
@@ -157,7 +171,7 @@ async fn an_unread_post_stays_known_after_a_flood_wait() -> TestResult {
 async fn a_truncated_post_is_stored_with_its_whole_text() -> TestResult {
     let (database, request) = fresh_channel().await?;
     let channel = Channel::new([Ok(page(vec![truncated(7, "The begin", IN_WINDOW)], None))])
-        .with_whole_text(Ok(Some("The begin and the end".to_owned())));
+        .with_whole_text(Ok(Some(whole("The begin and the end"))));
 
     let report = engine(&database, &channel).execute(&request).await?;
 
@@ -165,18 +179,23 @@ async fn a_truncated_post_is_stored_with_its_whole_text() -> TestResult {
     assert_eq!(channel.whole_text_calls(), [7]);
     assert_eq!(
         stored(&database, &request).await?,
-        [(7, "The begin and the end".to_owned())]
+        [(7, "The begin and the end".to_owned(), false)]
     );
     database.close().await;
     Ok(())
 }
 
 #[tokio::test]
-async fn a_truncated_post_without_its_rest_is_not_stored_as_whole() -> TestResult {
-    for answer in [
-        Ok(None),
-        Ok(Some("a".repeat(LIMIT + 1))),
-        Err(ProviderError::Unavailable),
+async fn a_truncated_post_without_its_rest_is_stored_with_a_mark() -> TestResult {
+    let longer = PostText {
+        text: "The begin and more".to_owned(),
+        truncated: true,
+    };
+    for (answer, expected) in [
+        (Ok(None), "The begin".to_owned()),
+        (Ok(Some(whole(&"a".repeat(LIMIT + 1)))), "a".repeat(LIMIT)),
+        (Ok(Some(longer)), "The begin and more".to_owned()),
+        (Err(ProviderError::Unavailable), "The begin".to_owned()),
     ] {
         let (database, request) = fresh_channel().await?;
         let channel = Channel::new([Ok(page(vec![truncated(7, "The begin", IN_WINDOW)], None))])
@@ -184,10 +203,58 @@ async fn a_truncated_post_without_its_rest_is_not_stored_as_whole() -> TestResul
 
         let report = engine(&database, &channel).execute(&request).await?;
 
-        assert!(report.partial);
-        assert_eq!(stored(&database, &request).await?, []);
+        assert!(!report.partial);
+        assert_eq!(stored(&database, &request).await?, [(7, expected, true)]);
         database.close().await;
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_post_that_gives_no_text_at_all_makes_the_acquisition_incomplete() -> TestResult {
+    let (database, request) = fresh_channel().await?;
+    let channel = Channel::new([Ok(page(vec![truncated(7, "", IN_WINDOW)], None))]);
+
+    let report = engine(&database, &channel).execute(&request).await?;
+
+    assert!(report.partial);
+    assert_eq!(stored(&database, &request).await?, []);
+    database.close().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_beginning_does_not_replace_the_longer_text_that_is_stored() -> TestResult {
+    let (database, request) = fresh_channel().await?;
+    let whole_text = "The begin and the end";
+    for (body, cut) in [
+        (whole_text, false),
+        ("The begin", true),
+        ("Another begin", true),
+        // The whole post is now what was only its beginning.
+        ("Another begin", false),
+    ] {
+        let observed = ProviderPost {
+            truncated: cut,
+            ..post(7, body, IN_WINDOW)
+        };
+        let channel = Channel::new([Ok(page(vec![observed], None))]);
+        let run = AcquisitionRequest {
+            run_id: Uuid::now_v7(),
+            ..request.clone()
+        };
+        engine(&database, &channel).execute(&run).await?;
+    }
+
+    assert_eq!(
+        stored(&database, &request).await?,
+        [
+            (7, whole_text.to_owned(), false),
+            (7, "Another begin".to_owned(), true),
+            (7, "Another begin".to_owned(), false),
+        ]
+    );
+    database.close().await;
     Ok(())
 }
 
@@ -212,6 +279,13 @@ async fn a_flood_wait_for_a_whole_text_defers_the_run() -> TestResult {
     );
     database.close().await;
     Ok(())
+}
+
+fn whole(text: &str) -> PostText {
+    PostText {
+        text: text.to_owned(),
+        truncated: false,
+    }
 }
 
 fn post(message_id: i64, body: &str, published_at: &str) -> ProviderPost {
@@ -272,10 +346,10 @@ async fn fresh_channel()
 async fn stored(
     database: &Database,
     request: &AcquisitionRequest<'_>,
-) -> Result<Vec<(i64, String)>, sqlx::Error> {
+) -> Result<Vec<(i64, String, bool)>, sqlx::Error> {
     sqlx::query_as(
-        "select provider_message_id, body from channel_digests.post_revisions
-         where channel_id = $1 order by provider_message_id",
+        "select provider_message_id, body, truncated from channel_digests.post_revisions
+         where channel_id = $1 order by provider_message_id, revision_id",
     )
     .bind(request.channel_id)
     .fetch_all(database.pool())

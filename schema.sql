@@ -90,46 +90,67 @@ create table if not exists channel_digests.post_revisions (
     provider_message_id bigint not null,
     content_sha256 text not null check (length(content_sha256) = 64),
     body text,
+    -- The post has text that is not in the body.
+    truncated boolean not null default false,
     published_at timestamptz not null,
     observed_at timestamptz not null,
     canonical_link text not null,
     deleted_at timestamptz,
     minimized_at timestamptz,
-    unique (channel_id, provider_message_id, content_sha256)
+    unique (channel_id, provider_message_id, content_sha256, truncated)
 );
 create index if not exists post_revisions_window_idx
     on channel_digests.post_revisions (channel_id, published_at, provider_message_id);
 
+-- A truncated body that is only the beginning of the latest stored text adds nothing, so that text
+-- stays the latest. Otherwise the revision is appended, or found when it is already there.
 create or replace function channel_digests.append_revision(
     requested_revision_id uuid,
     requested_channel_id uuid,
     requested_message_id bigint,
     requested_digest text,
     requested_body text,
+    requested_truncated boolean,
     requested_link text,
     requested_published_at timestamptz,
     requested_observed_at timestamptz
 ) returns uuid
 language sql
 as $$
-    with inserted as (
+    with fuller as (
+        select latest.revision_id from (
+            select r.revision_id, r.body, r.truncated
+            from channel_digests.post_revisions r
+            where r.channel_id = requested_channel_id
+              and r.provider_message_id = requested_message_id
+              and r.body is not null and r.deleted_at is null
+            order by r.observed_at desc, r.revision_id desc
+            limit 1
+        ) latest
+        where requested_truncated
+          and starts_with(latest.body, requested_body)
+          and (latest.truncated or latest.body <> requested_body)
+    ), inserted as (
         insert into channel_digests.post_revisions (
-            revision_id, channel_id, provider_message_id, content_sha256, body,
+            revision_id, channel_id, provider_message_id, content_sha256, body, truncated,
             canonical_link, published_at, observed_at
-        ) values (
-            requested_revision_id, requested_channel_id, requested_message_id,
-            requested_digest, requested_body, requested_link,
-            requested_published_at, requested_observed_at
         )
-        on conflict (channel_id, provider_message_id, content_sha256) do nothing
+        select requested_revision_id, requested_channel_id, requested_message_id,
+               requested_digest, requested_body, requested_truncated, requested_link,
+               requested_published_at, requested_observed_at
+        where not exists (select 1 from fuller)
+        on conflict (channel_id, provider_message_id, content_sha256, truncated) do nothing
         returning revision_id
     )
+    select revision_id from fuller
+    union all
     select revision_id from inserted
     union all
     select r.revision_id from channel_digests.post_revisions r
     where r.channel_id = requested_channel_id
       and r.provider_message_id = requested_message_id
       and r.content_sha256 = requested_digest
+      and r.truncated = requested_truncated
     limit 1;
 $$;
 
@@ -236,6 +257,9 @@ create table if not exists channel_digests.digest_manifests (
     sha256 text not null check (length(sha256) = 64),
     source_count integer not null check (source_count between 1 and 100),
     channel_count integer not null check (channel_count between 1 and 20),
+    -- Sources that carry only a part of their post.
+    truncated_count integer not null default 0
+        check (truncated_count between 0 and source_count),
     canonical_text text,
     minimized_at timestamptz,
     created_at timestamptz not null default now(),

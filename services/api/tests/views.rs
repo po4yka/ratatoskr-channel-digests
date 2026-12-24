@@ -76,6 +76,7 @@ async fn seed_manifest(pool: &sqlx::PgPool) -> Result<SeededManifest, Box<dyn st
             published_at: "2026-08-20T12:00:00Z".to_owned(),
             canonical_link: "https://t.me/manifest_route/5".to_owned(),
             body: body.to_owned(),
+            truncated: false,
             revision_index: 1,
         }],
     )?;

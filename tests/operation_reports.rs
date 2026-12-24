@@ -345,6 +345,7 @@ async fn manifest_limit_fails_the_run_instead_of_retrying_forever() -> TestResul
             channel_id: channel.0,
             provider_message_id: 9,
             body: &oversized,
+            truncated: false,
             canonical_link: "https://t.me/report_oversize/9",
             published_at: POST_AT,
             observed_at: POST_AT,

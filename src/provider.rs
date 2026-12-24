@@ -14,7 +14,7 @@ use grammers_session::storages::MemorySession;
 use grammers_session::types::{DcOption, PeerInfo, UpdatesState};
 
 use crate::SessionMaterial;
-use crate::rich_text::{self, PlainText};
+use crate::rich_text::{self, PostText};
 
 /// Canonical public username admitted before any provider call.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -84,13 +84,13 @@ pub trait PublicChannelProvider {
         limit: usize,
     ) -> impl Future<Output = Result<ProviderPage, ProviderError>> + Send;
 
-    /// Fetches the whole text of a post that a page gave truncated, or nothing when the provider
-    /// has no more of it.
+    /// Asks for the whole text of a post that a page gave truncated. The answer can still miss some
+    /// of it, and is absent when the provider has no more than the page.
     fn fetch_whole_text(
         &self,
         _channel: &Self::Channel,
         _message_id: i64,
-    ) -> impl Future<Output = Result<Option<String>, ProviderError>> + Send {
+    ) -> impl Future<Output = Result<Option<PostText>, ProviderError>> + Send {
         std::future::ready(Ok(None))
     }
 }
@@ -123,7 +123,7 @@ where
         &self,
         channel: &Self::Channel,
         message_id: i64,
-    ) -> Result<Option<String>, ProviderError> {
+    ) -> Result<Option<PostText>, ProviderError> {
         (*self).fetch_whole_text(channel, message_id).await
     }
 }
@@ -280,7 +280,7 @@ impl PublicChannelProvider for MtProtoPublicChannelProvider {
             .limit(limit.min(100));
         let mut posts = Vec::new();
         while let Some(message) = iterator.next().await.map_err(classify_invocation_error)? {
-            let PlainText { text, truncated } = message_text(&message);
+            let PostText { text, truncated } = message_text(&message);
             posts.push(ProviderPost {
                 message_id: i64::from(message.id()),
                 body: text,
@@ -302,7 +302,7 @@ impl PublicChannelProvider for MtProtoPublicChannelProvider {
         &self,
         channel: &Self::Channel,
         message_id: i64,
-    ) -> Result<Option<String>, ProviderError> {
+    ) -> Result<Option<PostText>, ProviderError> {
         let id = i32::try_from(message_id).map_err(|_| ProviderError::InvalidChannel)?;
         let answer = self
             .client
@@ -317,9 +317,9 @@ impl PublicChannelProvider for MtProtoPublicChannelProvider {
 }
 
 /// The text of a message, which a rich message keeps in its blocks.
-fn message_text(message: &grammers_client::message::Message) -> PlainText {
+fn message_text(message: &grammers_client::message::Message) -> PostText {
     message.rich_message().map_or_else(
-        || PlainText {
+        || PostText {
             text: message.text().to_owned(),
             truncated: false,
         },
@@ -327,8 +327,8 @@ fn message_text(message: &grammers_client::message::Message) -> PlainText {
     )
 }
 
-/// The text of the rich message `id` in `answer`, when the answer holds all of it.
-fn whole_text(answer: tl::enums::messages::Messages, id: i32) -> Option<String> {
+/// The text of the rich message `id` in `answer`.
+fn whole_text(answer: tl::enums::messages::Messages, id: i32) -> Option<PostText> {
     let messages = match answer {
         tl::enums::messages::Messages::Messages(answer) => answer.messages,
         tl::enums::messages::Messages::Slice(answer) => answer.messages,
@@ -339,8 +339,7 @@ fn whole_text(answer: tl::enums::messages::Messages, id: i32) -> Option<String> 
         tl::enums::Message::Message(message) if message.id == id => message.rich_message,
         _ => None,
     })?;
-    let PlainText { text, truncated } = rich_text::plain_text(&rich);
-    (!truncated).then_some(text)
+    Some(rich_text::plain_text(&rich))
 }
 
 fn classify_invocation_error(error: InvocationError) -> ProviderError {

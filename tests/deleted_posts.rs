@@ -347,6 +347,7 @@ impl Channel {
                     published_at: in_window(*id),
                     canonical_link: format!("https://t.me/{USERNAME}/{id}"),
                     body,
+                    truncated: false,
                     revision_index: 1,
                 }
             })
@@ -425,6 +426,7 @@ impl Channel {
                 channel_id: self.id,
                 provider_message_id: message_id,
                 body,
+                truncated: false,
                 canonical_link: &format!("https://t.me/{USERNAME}/{message_id}"),
                 published_at,
                 observed_at: WINDOW_END,

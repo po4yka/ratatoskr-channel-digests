@@ -146,14 +146,14 @@ Tests: `tests/registration.rs`.
 - The window includes its start and excludes its end. The walk ends after the page that holds a post from before the start. That page is stored in full, and the checkpoint is `completed`.
 - The checkpoint is stored after every page, so a restart continues there.
 - A flood wait of Telegram is stored, up to one hour. The run stays open and is not read again before the wait ends, also after a restart.
-- A post without text is not stored. A post of the window whose text cannot be stored whole is not stored either, and the run is then incomplete, see [Long and rich posts](#long-and-rich-posts).
+- A post without text is not stored. A post of the window whose text is not whole is stored with its beginning and a mark, see [Long and rich posts](#long-and-rich-posts).
 - The same text of a post is stored once. Changed text adds a revision with its own SHA-256, and revisions never change. The link is `https://t.me/<username>/<message id>`.
 
 A run is marked `acquisition_incomplete` when one of these is true:
 
 - a subscribed channel was unavailable;
 - a walk stopped at a provider error after it already had pages;
-- a post of the window has text that could not be stored whole;
+- a post of the window has text, and Telegram gave none of it;
 - a walk reached the page limit while every page still reached into the window (checkpoint `page_limit`);
 - the window held more posts than the digest takes.
 
@@ -163,7 +163,7 @@ Tests: `tests/acquisition.rs`, `tests/revisions.rs`, `tests/incomplete_acquisiti
 
 ### Long and rich posts
 
-- The text of one post is at most 16384 bytes, the limit of the contract. A longer text is never cut.
+- The text of one post is at most 16384 bytes, the limit of the contract. A longer text keeps its beginning and gets the mark `truncated`. The cut is at the last end of a line or a sentence when that keeps at least half of the limit, and otherwise between two characters. No text is ever shortened without the mark.
 - A rich message holds its text in blocks. They become plain text in reading order, with an empty line between two blocks. Formatting is dropped, and a link keeps its text and loses its address.
 
 | Part of a rich message | Becomes |
@@ -176,12 +176,13 @@ Tests: `tests/acquisition.rs`, `tests/revisions.rs`, `tests/incomplete_acquisiti
 | custom emoji, date, button inside a text | its text |
 | picture inside a text, divider, anchor, row of buttons, channel card, related articles, thinking mark of an AI | left out |
 
-- Text is missing when Telegram marks the message as a part, when it holds a block that this version does not know, or when it is nested deeper than 64 levels. For such a post of the window the worker asks Telegram once for the whole message, with a limit of 15 seconds. It takes the answer only when that answer has none of these signs.
-- After a failed request the worker asks for no other whole message in that walk. A flood wait defers the run as for a page.
-- The checkpoint keeps the mark, so a restart does not turn the run into a complete one.
+- Text is missing when Telegram marks the message as a part, when it holds a block that this version does not know, or when it is nested deeper than 64 levels. For such a post of the window the worker asks Telegram once for the whole message, with a limit of 15 seconds. When text is still missing after that, the post keeps the longer of the two texts and gets the mark.
+- After a failed request the worker asks for no other whole message in that walk, and the posts get the mark. A flood wait defers the run as for a page.
+- A marked text that is only the beginning of the latest stored text of the post adds no revision, so a failed request does not replace a text that was read before.
+- A marked post does not make the run incomplete. Only a post that gave no text at all does. It is not stored, and the checkpoint keeps that, so a restart does not turn the run into a complete one.
 - A post from outside the window never changes the run.
 
-Tests: `tests/long_posts.rs`, `src/rich_text.rs`.
+Tests: `tests/long_posts.rs`, `src/rich_text.rs`, `src/beginning.rs`.
 
 ## Deleted posts
 
@@ -197,11 +198,16 @@ Tests: `tests/deleted_posts.rs`, `tests/manifest_sources.rs`.
 
 - A digest takes the newest posts of the window by publication time, at most `RATATOSKR__LIMITS__SOURCE_COUNT`, each with its latest text. The manifest lists them in ascending order. When there were more, a WARN gives the selected count and the count seen, without content. Exactly the limit is still complete.
 - The manifest is the canonical text of the contract type `ChannelDigestManifest`, with the exact window, counts, digests and links, for at most 100 posts of 20 channels. The same posts in another order give the same bytes and SHA-256.
+- The canonical text is at most 1048576 bytes, because Knowledge reads no more. When it is larger, the longest posts are cut to one common length, the longest with which the text fits. The bytes of the JSON count, where one character can need six. Shorter posts stay as they are, and no post leaves the manifest because of the size.
+- A source with `content_truncated` holds only a part of its post, for one of two reasons. The manifest does not say which:
+  - the text was longer than 16384 bytes, or than the common length, so its end is missing;
+  - Telegram did not give all of it, or it holds a block that this version cannot read. That text can also be missing in the middle.
+- The `content_digest` of a source is that of its text in the manifest. The manifest row has the number of marked sources in `truncated_count`, and a WARN `digest_posts_truncated` gives it without content. The run stays complete.
 - One transaction stores the manifest, the channel and message ids it holds, the change to `waiting_recap` and exactly one recap request without post text. After a restart the same request goes out again, and there is no second manifest.
 - Without a selected post there is no manifest and no request. When everything was read, the run is `completed` with the stage `no_sources`. When something was not read, it is `failed` with `provider_unavailable`.
 - When the selection cannot form a valid manifest, the run is `failed` with `manifest_invalid`.
 
-Tests: `tests/manifest.rs`, `tests/manifest_sources.rs`, `tests/executor.rs`.
+Tests: `tests/manifest.rs`, `tests/manifest_size.rs`, `tests/manifest_sources.rs`, `tests/executor.rs`.
 
 ## Result from Knowledge
 

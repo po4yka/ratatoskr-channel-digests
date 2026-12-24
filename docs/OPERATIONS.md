@@ -104,6 +104,10 @@ A window that holds more posts than one digest takes sets the same flag. The dig
 
 Find the affected runs with `select run_id,state from channel_digests.digest_runs where acquisition_incomplete`.
 
+A post that is only partly in the digest does not set the flag: its source in the manifest has `content_truncated`, and the recap covers its beginning. The worker logs a WARN with the class `digest_posts_truncated` and the `truncated` and `sources` counts. Find the runs with `select run_id,truncated_count from channel_digests.digest_manifests where truncated_count > 0`, and the posts that Telegram gave only in part, or that are longer than 16384 bytes, with `select channel_id,provider_message_id from channel_digests.post_revisions where truncated`.
+
+Deploy a Knowledge that reads `content_truncated` before a worker that writes it. An older Knowledge refuses a manifest with the mark.
+
 ## Deleted posts
 
 A post deleted upstream is withdrawn the next time a run reads a page that proves it is gone: every stored, non-deleted revision of a message that lies in the page's id range and is not on the page gets `deleted_at`, a null body and `minimized_at`, and later digests skip it. A walk that stops at the page limit or at a provider failure withdraws only inside the pages it read, and a post without text counts as present. A recap that Knowledge already stored is not withdrawn; only later digests change. A withdrawal also minimizes every manifest that holds a withdrawn message, whatever the state of its run: the whole manifest text is dropped (it is one hashed document, so one post cannot be cut out of it), and a later request for that manifest gets `410 Gone`. A recap request whose manifest is withdrawn before Knowledge fetches it ends as `manifest_unavailable` on the Knowledge side and is retryable as a new run. Find withdrawn messages with `select distinct channel_id,provider_message_id from channel_digests.post_revisions where deleted_at is not null`.

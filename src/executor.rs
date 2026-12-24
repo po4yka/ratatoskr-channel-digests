@@ -53,6 +53,7 @@ type SourceRow = (
     String,
     String,
     String,
+    bool,
     i64,
     i64,
 );
@@ -309,12 +310,12 @@ impl<P: PublicChannelProvider + Sync> RunExecutor<P> {
             "select revision_id, channel_id, username, display_name, provider_message_id,
                     content_sha256,
                     to_char(published_at at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'),
-                    canonical_link, body, revision_index, count(*) over ()
+                    canonical_link, body, truncated, revision_index, count(*) over ()
              from (
                  select distinct on (o.channel_id, o.provider_message_id)
                         o.revision_id, o.channel_id, c.username, c.display_name,
                         o.provider_message_id, o.content_sha256, o.published_at,
-                        o.canonical_link, o.body, o.revision_index
+                        o.canonical_link, o.body, o.truncated, o.revision_index
                  from (
                      select r.*, row_number() over (
                                 partition by r.channel_id, r.provider_message_id
@@ -345,7 +346,7 @@ impl<P: PublicChannelProvider + Sync> RunExecutor<P> {
         .map_err(|_| RunExecutionError)?;
         let eligible = rows
             .first()
-            .map_or(0, |row| usize::try_from(row.10).unwrap_or(usize::MAX));
+            .map_or(0, |row| usize::try_from(row.11).unwrap_or(usize::MAX));
         let sources = rows
             .into_iter()
             .rev()
@@ -360,6 +361,7 @@ impl<P: PublicChannelProvider + Sync> RunExecutor<P> {
                     published_at,
                     canonical_link,
                     body,
+                    truncated,
                     revision_index,
                     _eligible,
                 )| ManifestSource {
@@ -372,6 +374,7 @@ impl<P: PublicChannelProvider + Sync> RunExecutor<P> {
                     published_at,
                     canonical_link,
                     body,
+                    truncated,
                     revision_index: u32::try_from(revision_index).unwrap_or(0),
                 },
             )
@@ -416,6 +419,14 @@ impl<P: PublicChannelProvider + Sync> RunExecutor<P> {
                 .await
                 .map_err(|_| RunExecutionError);
         };
+        if manifest.truncated_count > 0 {
+            tracing::warn!(
+                truncated = manifest.truncated_count,
+                sources = manifest.source_count,
+                class = "digest_posts_truncated",
+                "the manifest holds only a part of some posts"
+            );
+        }
         let request = recap_request(run, &manifest)?;
         coordinator
             .commit_manifest(&manifest, &request)
