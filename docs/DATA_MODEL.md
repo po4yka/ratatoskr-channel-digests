@@ -4,7 +4,7 @@
 The `channel_digests` schema owns:
 
 - `provider_status`, one row with the last answer of Telegram about the session (`ready` or
-  `reauth_required`), which a network failure does not change; public `channels`, and owner-scoped `subscriptions`;
+  `reauth_required`), which a network failure does not change; public `channels`, and owner-scoped `subscriptions` with `read_state` and `read_state_at`, what the last answer of Telegram told this owner about the channel;
 - immutable `post_revisions`, including bounded normalized body bytes, their SHA-256 identity and `truncated`, which says that the post has text that is not in the body;
 - replay-safe `digest_runs`, canonical `digest_manifests`, and terminal `digest_results`;
 - the `outbox` and the `inbox` of `ratatoskr-service-runtime`, and restart `leases`.

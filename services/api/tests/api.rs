@@ -139,7 +139,7 @@ fn assert_completed_and_partial(
     );
     assert_knowledge_request(knowledge, 0, &seeded.completed)?;
     assert_eq!(
-        json_body(&completed)?,
+        without_created_at(json_body(&completed)?)?,
         seeded.completed.expected_projection()?
     );
 
@@ -157,8 +157,20 @@ fn assert_completed_and_partial(
         "partial result must perform exactly one Knowledge read"
     );
     assert_knowledge_request(knowledge, 1, &seeded.partial)?;
-    assert_eq!(json_body(&partial)?, seeded.partial.expected_projection()?);
+    assert_eq!(
+        without_created_at(json_body(&partial)?)?,
+        seeded.partial.expected_projection()?
+    );
     Ok(())
+}
+
+/// Takes the instant of the result out, which the database chose.
+fn without_created_at(mut view: Value) -> Result<Value, Box<dyn std::error::Error>> {
+    view.as_object_mut()
+        .and_then(|members| members.remove("created_at"))
+        .filter(|value| value.as_str().is_some_and(|text| text.ends_with('Z')))
+        .ok_or("the view carries the instant of the result")?;
+    Ok(view)
 }
 
 fn assert_failed_is_local(
@@ -177,12 +189,15 @@ fn assert_failed_is_local(
     assert_eq!(status(&response)?, 200);
     assert_no_store(&response);
     assert_eq!(
-        json_body(&response)?,
+        without_created_at(json_body(&response)?)?,
         json!({
             "result_id": seeded.failed.result_id,
             "run_id": seeded.failed.run_id,
             "outcome": "failed",
-            "safe_failure_class": "provider_timeout"
+            "safe_failure_class": "provider_timeout",
+            "window": {"start_at": "2026-08-20T10:00:00Z", "end_at": "2026-08-21T10:00:00Z"},
+            "output_language": "ru",
+            "trigger": "on_demand"
         })
     );
     assert_eq!(

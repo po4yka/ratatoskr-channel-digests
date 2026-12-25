@@ -73,8 +73,8 @@ enum Acquired {
     Incomplete,
     /// A provider wait defers the whole tick.
     Deferred,
-    /// Not one subscribed channel could be read.
-    Unavailable,
+    /// The run ends here, because not one subscribed channel could be read.
+    Failed(RunFailure),
 }
 
 impl<P: PublicChannelProvider + Sync> RunExecutor<P> {
@@ -119,9 +119,9 @@ impl<P: PublicChannelProvider + Sync> RunExecutor<P> {
         let coordinator = DigestCoordinator::new(self.pool.clone());
         let incomplete = match self.acquire(&run, &subscriptions).await {
             Acquired::Deferred => return Ok(true),
-            Acquired::Unavailable => {
+            Acquired::Failed(failure) => {
                 coordinator
-                    .fail_run(run.run_id, run.owner_id, RunFailure::ProviderUnavailable)
+                    .fail_run(run.run_id, run.owner_id, failure)
                     .await
                     .map_err(|_| RunExecutionError)?;
                 return Ok(true);
@@ -247,6 +247,7 @@ impl<P: PublicChannelProvider + Sync> RunExecutor<P> {
         .with_retention_counter(self.retention.clone());
         let mut successful_channels = 0_usize;
         let mut deferred_channels = 0_usize;
+        let mut absent_channels = 0_usize;
         let mut incomplete = false;
         for (channel_id, username) in subscriptions {
             let outcome = engine
@@ -266,13 +267,21 @@ impl<P: PublicChannelProvider + Sync> RunExecutor<P> {
                     incomplete |= report.partial;
                 }
                 Err(AcquisitionError::Deferred) => deferred_channels += 1,
+                Err(AcquisitionError::NotFound) => {
+                    absent_channels += 1;
+                    incomplete = true;
+                }
                 Err(AcquisitionError::Unavailable) => incomplete = true,
             }
         }
         if deferred_channels > 0 {
             Acquired::Deferred
         } else if !subscriptions.is_empty() && successful_channels == 0 {
-            Acquired::Unavailable
+            Acquired::Failed(if absent_channels == subscriptions.len() {
+                RunFailure::ChannelsNotFound
+            } else {
+                RunFailure::ProviderUnavailable
+            })
         } else if incomplete {
             Acquired::Incomplete
         } else {

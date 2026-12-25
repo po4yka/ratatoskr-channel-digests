@@ -8,9 +8,11 @@ use sha2::{Digest as _, Sha256};
 use uuid::Uuid;
 
 use crate::beginning::beginning;
+use crate::subscriptions::record_read;
 use crate::{
-    ObservedRevision, PostText, ProvedIdRange, ProviderError, ProviderPage, ProviderPost,
-    PublicChannelProvider, PublicChannelUsername, RetentionCounter, RevisionRepository,
+    ChannelReadState, ObservedRevision, PostText, ProvedIdRange, ProviderError, ProviderPage,
+    ProviderPost, PublicChannelProvider, PublicChannelUsername, RetentionCounter,
+    RevisionRepository,
 };
 
 /// One finite acquisition execution request.
@@ -52,6 +54,9 @@ pub enum AcquisitionError {
     /// A persisted provider wait prevents an early retry.
     #[error("channel acquisition is deferred")]
     Deferred,
+    /// Telegram answered that no public channel has the name.
+    #[error("channel does not exist")]
+    NotFound,
 }
 
 /// Finite acquisition engine over an injected provider.
@@ -334,6 +339,7 @@ impl<P: PublicChannelProvider> AcquisitionEngine<P> {
         Ok(())
     }
 
+    /// Resolves the name, and stores for the owner of the run what the answer told about it.
     async fn resolve(
         &self,
         request: &AcquisitionRequest<'_>,
@@ -345,9 +351,23 @@ impl<P: PublicChannelProvider> AcquisitionEngine<P> {
             self.provider.resolve_public_channel(username),
         )
         .await;
+        let told = match &resolved {
+            Ok(Ok(_)) => ChannelReadState::Available,
+            Ok(Err(ProviderError::ChannelNotFound)) => ChannelReadState::NotFound,
+            Ok(Err(_)) | Err(_) => ChannelReadState::Unavailable,
+        };
+        record_read(
+            self.revisions.pool(),
+            request.run_id,
+            request.channel_id,
+            told,
+        )
+        .await
+        .map_err(|_| AcquisitionError::Unavailable)?;
         match resolved {
             Ok(Ok(channel)) => Ok(channel),
             Ok(Err(ProviderError::FloodWait(wait))) => self.defer(request, walk, wait).await,
+            Ok(Err(ProviderError::ChannelNotFound)) => Err(AcquisitionError::NotFound),
             Ok(Err(_)) | Err(_) => Err(AcquisitionError::Unavailable),
         }
     }

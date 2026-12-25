@@ -17,7 +17,7 @@ Both processes load configuration through `Config::load` (`src/config.rs`) with 
 - `provider.rs` — the narrow public-channel provider capability (`PublicChannelProvider`) and its grammers-backed implementation; accepts only canonical usernames.
 - `provider_supervision.rs`, `provider_status.rs` — keep the provider connection, stop calling Telegram when it refuses the session, store that answer, and queue one notification for each owner with an active subscription in the same transaction.
 - `rich_text.rs` — turns the blocks of a rich message into plain text and says when text is missing; `acquisition.rs` asks Telegram for the rest.
-- `subscriptions.rs` — owner-scoped subscription persistence backed by `channel_digests.set_subscription`.
+- `subscriptions.rs` — owner-scoped subscription persistence backed by `channel_digests.set_subscription`, and what the last read of a channel told.
 - `acquisition.rs`, `revisions.rs` — bounded, restart-safe channel paging and immutable content-digest revision persistence.
 - `runs.rs`, `executor.rs` — deterministic run/window state and the durable provider-to-manifest execution path, including lease-based restart safety.
 - `manifest.rs` — builds the contract `ChannelDigestManifest` from the selected revisions, renders its canonical text, cuts the longest posts with a mark when that text is too large (`beginning.rs` finds the place of a cut), and takes the SHA-256 of that exact text; the stored text is what the API serves, and it returns the distinct `(channel, message)` pairs the manifest holds so that `coordinator.rs` can record them with the manifest.
@@ -30,6 +30,7 @@ Both processes load configuration through `Config::load` (`src/config.rs`) with 
 - `messaging.rs`, `envelopes.rs` — the outbox and the inbox of the service: they build the contract envelope of a message, queue it in the transaction of the caller, and record each received message with its semantic key.
 - `outbox_gauge.rs` — the metric of the messages that the relay gave up.
 - `result_reader.rs` — the bounded, non-retrying read-through client to Knowledge's result endpoint.
+- `api_reads.rs` — the owner-scoped queries behind the API: pages by cursor, results with their run, and the sources of a recap.
 - `api.rs` — the loopback HTTP surface (`/ready`, subscriptions, manifests, result summaries and results) built on the modules above, serializing through the contract view types.
 - `maintenance.rs`, `retention.rs` — body minimization and its timer: `RetentionSweeper` runs `Maintenance::minimize_before` every `RATATOSKR__RETENTION__SWEEP_INTERVAL_SECONDS` for bodies older than `RATATOSKR__RETENTION__BODY_DAYS`, on its own task beside the reaper, and, with `Maintenance::minimize_manifests_before`, nulls the text of manifests of settled runs whose run window is older than the same cutoff. It serves the counters `channel_digests_bodies_minimized_total` and `channel_digests_manifests_minimized_total` on `GET /metrics` of the worker operator plane.
 - `runtime.rs` — wires configuration, database, session, provider, bus, and API into `run_api` and `run_worker`, and answers `/ready` from the components that the tasks report.

@@ -24,7 +24,13 @@ create table if not exists channel_digests.subscriptions (
     channel_id uuid not null references channel_digests.channels(channel_id),
     first_activated_at timestamptz not null,
     enabled boolean not null default true,
+    -- What the last read of the channel for this owner told. It belongs to the subscription and not
+    -- to the channel, so that no owner sees that another one reads the same channel.
+    read_state text not null default 'not_read_yet'
+        check (read_state in ('not_read_yet', 'available', 'not_found', 'unavailable')),
+    read_state_at timestamptz,
     updated_at timestamptz not null default now(),
+    check ((read_state = 'not_read_yet') = (read_state_at is null)),
     unique (owner_id, channel_id)
 );
 create index if not exists subscriptions_owner_active_idx

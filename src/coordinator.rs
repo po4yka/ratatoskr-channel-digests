@@ -47,6 +47,8 @@ impl From<ReportError> for CoordinatorError {
 pub(crate) enum RunFailure {
     /// Every subscribed channel was unavailable.
     ProviderUnavailable,
+    /// Telegram answered for every subscribed channel that it does not exist.
+    ChannelsNotFound,
     /// The selected sources cannot form a valid manifest.
     ManifestInvalid,
 }
@@ -55,13 +57,14 @@ impl RunFailure {
     fn class(self) -> &'static str {
         match self {
             Self::ProviderUnavailable => "provider_unavailable",
+            Self::ChannelsNotFound => "channels_not_found",
             Self::ManifestInvalid => "manifest_invalid",
         }
     }
 
     fn stage(self) -> &'static str {
         match self {
-            Self::ProviderUnavailable => "acquiring",
+            Self::ProviderUnavailable | Self::ChannelsNotFound => "acquiring",
             Self::ManifestInvalid => "manifest",
         }
     }
@@ -69,6 +72,7 @@ impl RunFailure {
     fn code(self) -> &'static str {
         match self {
             Self::ProviderUnavailable => "channel_digest.provider_unavailable",
+            Self::ChannelsNotFound => "channel_digest.channels_not_found",
             Self::ManifestInvalid => "channel_digest.manifest_invalid",
         }
     }
@@ -76,6 +80,7 @@ impl RunFailure {
     fn message(self) -> &'static str {
         match self {
             Self::ProviderUnavailable => "The channel posts could not be read from Telegram.",
+            Self::ChannelsNotFound => "Telegram has no public channel with the subscribed names.",
             Self::ManifestInvalid => "The selected posts cannot form a digest manifest.",
         }
     }

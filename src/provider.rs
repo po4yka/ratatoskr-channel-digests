@@ -55,6 +55,9 @@ pub enum ProviderError {
     /// Locator is not a canonical public username.
     #[error("invalid public channel")]
     InvalidChannel,
+    /// Telegram answered that no public channel has this name.
+    #[error("public channel does not exist")]
+    ChannelNotFound,
     /// Account authorization is no longer usable.
     #[error("provider reauthorization required")]
     ReauthorizationRequired,
@@ -226,24 +229,21 @@ impl PublicChannelProvider for MtProtoPublicChannelProvider {
             .client
             .resolve_username(username.as_str())
             .await
-            .map_err(classify_invocation_error)?
-            .ok_or(ProviderError::InvalidChannel)?;
+            .map_err(classify_resolution_error)?
+            .ok_or(ProviderError::ChannelNotFound)?;
         match peer {
             Peer::Channel(channel) => Ok(ResolvedPublicChannel {
-                provider_channel_id: channel
-                    .id()
-                    .bare_id()
-                    .ok_or(ProviderError::InvalidChannel)?,
+                provider_channel_id: channel.id().bare_id().ok_or(ProviderError::Unavailable)?,
                 username: username.as_str().to_owned(),
                 display_name: channel.title().to_owned(),
                 peer_ref: channel
                     .to_ref()
                     .await
                     .map_err(|_| ProviderError::Unavailable)?
-                    .ok_or(ProviderError::InvalidChannel)?,
+                    .ok_or(ProviderError::Unavailable)?,
             }),
             Peer::User(_) | Peer::Group(_) | Peer::Community(_) => {
-                Err(ProviderError::InvalidChannel)
+                Err(ProviderError::ChannelNotFound)
             }
         }
     }
@@ -324,6 +324,16 @@ fn whole_text(answer: tl::enums::messages::Messages, id: i32) -> Option<PostText
         _ => None,
     })?;
     Some(rich_text::plain_text(&rich))
+}
+
+/// A refused name is an answer about the channel. `grammers` itself turns `USERNAME_NOT_OCCUPIED`
+/// into an absent peer.
+fn classify_resolution_error(error: InvocationError) -> ProviderError {
+    if error.is("USERNAME_INVALID") {
+        ProviderError::ChannelNotFound
+    } else {
+        classify_invocation_error(error)
+    }
 }
 
 fn classify_invocation_error(error: InvocationError) -> ProviderError {
@@ -435,6 +445,42 @@ mod classification_tests {
         assert_eq!(
             classify_invocation_error(InvocationError::Io(std::io::Error::other("network"))),
             ProviderError::Unavailable
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use grammers_mtsender::RpcError;
+
+    use super::*;
+
+    #[test]
+    fn only_a_refused_name_says_that_the_channel_does_not_exist() {
+        let resolved = |code: i32, name: &str, value| {
+            classify_resolution_error(InvocationError::Rpc(RpcError {
+                code,
+                name: name.to_owned(),
+                value,
+                caused_by: None,
+            }))
+        };
+        assert_eq!(
+            resolved(400, "USERNAME_INVALID", None),
+            ProviderError::ChannelNotFound
+        );
+        assert_eq!(
+            resolved(400, "CHANNEL_PRIVATE", None),
+            ProviderError::Unavailable
+        );
+        assert_eq!(resolved(500, "INTERNAL", None), ProviderError::Unavailable);
+        assert_eq!(
+            resolved(401, "AUTH_KEY_UNREGISTERED", None),
+            ProviderError::ReauthorizationRequired
+        );
+        assert_eq!(
+            resolved(420, "FLOOD_WAIT", Some(9)),
+            ProviderError::FloodWait(Duration::from_secs(9))
         );
     }
 }
