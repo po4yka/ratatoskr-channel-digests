@@ -27,7 +27,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         std::process::exit(code);
     }
     install_subscriber(&config)?;
-    let session = SessionMaterial::load(provider)?;
+    let session = SessionMaterial::load(provider).map_err(|error| error.to_string())?;
     if command.as_deref() == Some("check-config") {
         return Ok(());
     }

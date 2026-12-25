@@ -61,7 +61,7 @@ Tests: `tests/config.rs`, `tests/deployment_profile.rs`.
 ## Telegram access
 
 - Only the worker reads the session. The ciphertext and its key are separate files, and each must be a regular file that only its owner can read.
-- With an absent, damaged, unauthentic or too open file the worker does not start. It logs no byte and no path.
+- With an absent, damaged, unauthentic or too open file the worker does not start, and `check-config` fails. The one line on standard error names the configuration key of the file and the reason: it does not exist, this user cannot read it, it is not a regular file with mode 0600, it has a wrong size, or it does not decrypt. It holds no byte and no path. When both files are absent, it names the key file.
 - A locator must be a public username: 5 to 32 lowercase letters, digits or underscores, starting with a letter. An invite link, a message link or a numeric id is refused as an invalid channel before any provider call. A user, a group or a community behind a username is refused too.
 - The provider interface can resolve a public channel and read its posts. It has no function for a private channel, a group, a dialog or an invite, and none to join or leave.
 
