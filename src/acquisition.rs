@@ -4,15 +4,15 @@ use std::borrow::Cow;
 use std::collections::HashSet;
 use std::time::Duration;
 
+use ratatoskr_channel_digest_contracts::ChannelReadState;
 use sha2::{Digest as _, Sha256};
 use uuid::Uuid;
 
 use crate::beginning::beginning;
 use crate::subscriptions::record_read;
 use crate::{
-    ChannelReadState, ObservedRevision, PostText, ProvedIdRange, ProviderError, ProviderPage,
-    ProviderPost, PublicChannelProvider, PublicChannelUsername, RetentionCounter,
-    RevisionRepository,
+    ObservedRevision, PostText, ProvedIdRange, ProviderError, ProviderPage, ProviderPost,
+    PublicChannelProvider, PublicChannelUsername, RetentionCounter, RevisionRepository,
 };
 
 /// One finite acquisition execution request.

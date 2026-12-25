@@ -9,11 +9,12 @@ use axum::response::{IntoResponse as _, Response};
 use axum::routing::get;
 use axum::{Extension, Json, Router};
 use ratatoskr_channel_digest_contracts::{
-    ChannelDigestFailureClass, ChannelDigestOutcome, ChannelDigestRecapDocument,
+    ChannelDigestCitation, ChannelDigestCitedSource, ChannelDigestFailureClass,
+    ChannelDigestOutcome, ChannelDigestPageCursor, ChannelDigestRecapDocument,
     ChannelDigestResultId, ChannelDigestResultPage, ChannelDigestResultSummary,
     ChannelDigestResultView, ChannelDigestRunId, ChannelDigestSubscriptionId,
-    ChannelDigestSubscriptionPage, ChannelDigestSubscriptionView, ChannelUsername, DigestWindow,
-    HEADER_DIGEST_RUN_ID, HEADER_MANIFEST_DIGEST, HEADER_OWNER_ID,
+    ChannelDigestSubscriptionPage, ChannelDigestSubscriptionView, ChannelPostLink, ChannelUsername,
+    DigestWindow, HEADER_DIGEST_RUN_ID, HEADER_MANIFEST_DIGEST, HEADER_OWNER_ID,
 };
 use ratatoskr_identifiers::{
     ContentDigest, DigestAlgorithm, DigestHex, Extensions, UserId, WireTimestamp,
@@ -21,7 +22,8 @@ use ratatoskr_identifiers::{
 use serde::Deserialize;
 use uuid::Uuid;
 
-use crate::api_reads::{self, ReadError, ResultRow, Slice, SubscriptionRow};
+use crate::api_reads::{self, CitedSource, ReadError, ResultRow, Slice, SubscriptionRow};
+use crate::subscriptions::stored_word;
 use crate::{KnowledgeResultReadError, KnowledgeResultReader};
 
 #[derive(Debug, Clone)]
@@ -173,34 +175,32 @@ async fn list_subscriptions(
             .map(subscription_view)
             .collect::<Option<_>>()
             .ok_or_else(stored_value_invalid)?,
-        extensions: next_cursor(page.next).ok_or_else(stored_value_invalid)?,
+        next_cursor: next_cursor(page.next)?,
+        extensions: Extensions::new(),
     }))
 }
 
 fn subscription_view(row: &SubscriptionRow) -> Option<ChannelDigestSubscriptionView> {
-    let mut read = serde_json::json!({ "read_state": row.read_state });
-    if let Some(at) = &row.read_state_at {
-        read.as_object_mut()?
-            .insert("read_state_at".to_owned(), serde_json::json!(instant(at)?));
-    }
-    Some(ChannelDigestSubscriptionView {
+    let view = ChannelDigestSubscriptionView {
         subscription_id: ChannelDigestSubscriptionId::parse(&row.subscription_id.to_string())
             .ok()?,
         channel_username: ChannelUsername::parse(&row.username).ok()?,
         enabled: row.enabled,
-        extensions: members(read)?,
-    })
+        read_state: stored_word(&row.read_state)?,
+        read_state_at: match &row.read_state_at {
+            Some(at) => Some(instant(at)?),
+            None => None,
+        },
+        extensions: Extensions::new(),
+    };
+    view.validate().ok()?;
+    Some(view)
 }
 
-fn next_cursor(next: Option<Uuid>) -> Option<Extensions> {
-    next.map_or_else(
-        || Some(Extensions::new()),
-        |next| members(serde_json::json!({ "next_cursor": next })),
-    )
-}
-
-fn members(value: serde_json::Value) -> Option<Extensions> {
-    serde_json::from_value(value).ok()
+fn next_cursor(next: Option<Uuid>) -> Result<Option<ChannelDigestPageCursor>, StatusCode> {
+    next.map(|next| ChannelDigestPageCursor::parse(&next.to_string()))
+        .transpose()
+        .map_err(|_| stored_value_invalid())
 }
 
 /// The stored instant as the contract writes it.
@@ -274,7 +274,8 @@ async fn list_results(
             .map(result_summary)
             .collect::<Option<_>>()
             .ok_or_else(stored_value_invalid)?,
-        extensions: next_cursor(page.next).ok_or_else(stored_value_invalid)?,
+        next_cursor: next_cursor(page.next)?,
+        extensions: Extensions::new(),
     }))
 }
 
@@ -285,7 +286,10 @@ fn result_summary(row: &ResultRow) -> Option<ChannelDigestResultSummary> {
         outcome: outcome_of(&row.outcome)?,
         safe_failure_class: failure_class(row)?,
         created_at: instant(&row.created_at)?,
-        extensions: members(run_facts(row)?)?,
+        window: window(row)?,
+        output_language: stored_word(&row.output_language)?,
+        trigger: stored_word(&row.trigger)?,
+        extensions: Extensions::new(),
     })
 }
 
@@ -302,14 +306,8 @@ fn failure_class(row: &ResultRow) -> Option<Option<ChannelDigestFailureClass>> {
         .ok()
 }
 
-/// What the run of a result was asked for.
-fn run_facts(row: &ResultRow) -> Option<serde_json::Value> {
-    let window = DigestWindow::new(instant(&row.window_start)?, instant(&row.window_end)?).ok()?;
-    Some(serde_json::json!({
-        "window": window,
-        "output_language": row.output_language,
-        "trigger": row.trigger,
-    }))
+fn window(row: &ResultRow) -> Option<DigestWindow> {
+    DigestWindow::new(instant(&row.window_start)?, instant(&row.window_end)?).ok()
 }
 
 fn outcome_of(stored: &str) -> Option<ChannelDigestOutcome> {
@@ -339,11 +337,6 @@ async fn get_result(
 
 /// The members of a result view that this service holds. They are all that a failed result has.
 fn local_view(row: &ResultRow) -> Option<ChannelDigestResultView> {
-    let mut facts = run_facts(row)?;
-    facts.as_object_mut()?.insert(
-        "created_at".to_owned(),
-        serde_json::json!(instant(&row.created_at)?),
-    );
     Some(ChannelDigestResultView {
         result_id: ChannelDigestResultId::parse(&row.result_id.to_string()).ok()?,
         run_id: ChannelDigestRunId::parse(&row.run_id.to_string()).ok()?,
@@ -353,7 +346,12 @@ fn local_view(row: &ResultRow) -> Option<ChannelDigestResultView> {
         result_digest: None,
         recap: None,
         safe_failure_class: failure_class(row)?,
-        extensions: members(facts)?,
+        window: window(row)?,
+        output_language: stored_word(&row.output_language)?,
+        trigger: stored_word(&row.trigger)?,
+        created_at: instant(&row.created_at)?,
+        sources: Vec::new(),
+        extensions: Extensions::new(),
     })
 }
 
@@ -383,36 +381,20 @@ async fn add_recap(
                 result_failure(StatusCode::BAD_GATEWAY, "upstream_invalid")
             }
         })?;
-    let recap = projection
-        .recap
-        .as_object()
-        .cloned()
-        .ok_or_else(|| result_failure(StatusCode::BAD_GATEWAY, "upstream_invalid"))?;
-    let sources = api_reads::cited_sources(
+    let recap: ChannelDigestRecapDocument = serde_json::from_value(projection.recap)
+        .map_err(|_| result_failure(StatusCode::BAD_GATEWAY, "upstream_invalid"))?;
+    view.sources = api_reads::cited_sources(
         &state.pool,
         owner.0,
         row.manifest_id,
-        citations(&projection.recap),
+        recap.citations().map(ChannelDigestCitation::as_str),
     )
     .await
-    .map_err(read_failure)?;
-    let sources: Vec<serde_json::Value> = sources
-        .iter()
-        .map(|source| {
-            Some(serde_json::json!({
-                "citation": source.citation,
-                "channel_username": source.channel_username,
-                "published_at": instant(&source.published_at)?,
-                "public_link": source.public_link,
-            }))
-        })
-        .collect::<Option<_>>()
-        .ok_or_else(stored_value_invalid)?;
-    let mut facts = serde_json::to_value(&view.extensions).map_err(|_| stored_value_invalid())?;
-    if let Some(facts) = facts.as_object_mut() {
-        facts.insert("sources".to_owned(), sources.into());
-    }
-    view.extensions = members(facts).ok_or_else(stored_value_invalid)?;
+    .map_err(read_failure)?
+    .iter()
+    .map(cited_source)
+    .collect::<Option<_>>()
+    .ok_or_else(stored_value_invalid)?;
     view.recap_id = Some(recap_id);
     view.citation_count =
         Some(u16::try_from(row.citation_count).map_err(|_| stored_value_invalid())?);
@@ -420,19 +402,18 @@ async fn add_recap(
         algorithm: DigestAlgorithm::Sha256,
         hex: DigestHex::parse(&projection.result_digest_hex).map_err(|_| stored_value_invalid())?,
     });
-    view.recap = Some(ChannelDigestRecapDocument { members: recap });
-    Ok(())
+    view.recap = Some(recap);
+    view.validate().map_err(|_| stored_value_invalid())
 }
 
-/// The citations of a recap: those of the topics, then those of the notable items.
-fn citations(recap: &serde_json::Value) -> impl Iterator<Item = &str> {
-    ["topics", "notable_items"]
-        .into_iter()
-        .filter_map(|part| recap.get(part)?.as_array())
-        .flatten()
-        .filter_map(|item| item.get("citations")?.as_array())
-        .flatten()
-        .filter_map(serde_json::Value::as_str)
+fn cited_source(source: &CitedSource) -> Option<ChannelDigestCitedSource> {
+    Some(ChannelDigestCitedSource {
+        citation: ChannelDigestCitation::parse(&source.citation).ok()?,
+        channel_username: ChannelUsername::parse(&source.channel_username).ok()?,
+        published_at: instant(&source.published_at)?,
+        public_link: ChannelPostLink::parse(&source.public_link).ok()?,
+        extensions: Extensions::new(),
+    })
 }
 
 fn result_failure(status: StatusCode, outcome: &'static str) -> StatusCode {

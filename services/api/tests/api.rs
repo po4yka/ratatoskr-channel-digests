@@ -304,6 +304,12 @@ fn failure_cases(
         "hex",
         json!("44".repeat(32)),
     )?;
+    let mut foreign_recap = valid.clone();
+    set_field(
+        &mut foreign_recap,
+        "recap",
+        json!({"title": "x", "summary": UPSTREAM_PRIVATE_BODY, "citations": []}),
+    )?;
     let valid_bytes = serde_json::to_vec(&valid)?;
     Ok(vec![
         FailureCase::new(
@@ -333,6 +339,7 @@ fn failure_cases(
             502,
         ),
         FailureCase::json("unknown envelope field", &unknown, 502)?,
+        FailureCase::json("recap of another shape", &foreign_recap, 502)?,
         FailureCase::json("invalid digest", &invalid_digest, 502)?,
         FailureCase::json("analysis mismatch", &analysis_mismatch, 502)?,
         FailureCase::json("digest mismatch", &digest_mismatch, 502)?,

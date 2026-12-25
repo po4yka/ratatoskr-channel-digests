@@ -72,7 +72,5 @@ pub use rich_text::PostText;
 pub use runs::{DigestRun, RunError, RunRepository, RunState, RunTrigger};
 pub use runtime::{RuntimeError, run_api, run_worker};
 pub use session::{SessionError, SessionMaterial};
-pub use subscriptions::{
-    ChannelReadState, Subscription, SubscriptionError, SubscriptionRepository,
-};
+pub use subscriptions::{Subscription, SubscriptionError, SubscriptionRepository};
 pub use telemetry::{TelemetryError, install_subscriber};

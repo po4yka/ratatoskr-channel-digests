@@ -298,9 +298,9 @@ Tests: `services/worker/tests/authorized_bus.rs`, `services/worker/tests/boot.rs
 - A completed or partial result is returned with the recap only when the analysis id and the SHA-256 from Knowledge equal the stored ones.
 - `sources` has one entry for each cited revision, in the order of the first citation: the topics first, then the notable items. An entry has the citation as the recap writes it, the username of the channel, the publication time and the public link, and never text of the post.
 - The entries come from the stored revisions of the manifest of this result. They stay when retention removes the text of the post and of the manifest. They also stay for a withdrawn post, whose link then leads nowhere.
-- A citation whose revision is not stored, or belongs to no message of this manifest, has no entry. The recap keeps the citation, the answer stays `200`, and a WARN `cited_source_missing` gives the counts. No code deletes a revision, so this is only a guard.
+- A citation whose revision is not stored, or belongs to no message of this manifest, has no entry. The recap keeps the citation, the answer stays `200`, and a WARN `cited_source_missing` gives the counts. No code deletes a revision, so this is only a guard. Without any entry the member `sources` is absent.
 - `citation_count` is the number of posts that Knowledge put into its context. It is not the number of citations or of `sources`.
-- When Knowledge is unreachable or answers a 5xx, the answer is `503`. When its answer is refused, malformed, larger than the configured limit (at most 65536 bytes), foreign or has another digest, the answer is `502`. Neither holds recap text, upstream detail or a secret. There is no automatic retry.
+- When Knowledge is unreachable or answers a 5xx, the answer is `503`. When its answer is refused, malformed, not a recap of the contract type, larger than the configured limit (at most 65536 bytes), foreign or has another digest, the answer is `502`. Neither holds recap text, upstream detail or a secret. There is no automatic retry.
 
 Tests: `services/api/tests/api.rs`, `services/api/tests/views.rs`, `services/api/tests/digest_page.rs`, `tests/result_projection.rs`.
 

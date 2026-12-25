@@ -1,41 +1,22 @@
 //! Owner-scoped public-channel subscription persistence.
 
+use ratatoskr_channel_digest_contracts::ChannelReadState;
+use serde::de::value::StrDeserializer;
+use serde::de::{DeserializeOwned, IntoDeserializer as _};
 use uuid::Uuid;
 
-/// What the last read of a channel told about it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ChannelReadState {
-    /// No run of the owner has read the channel yet.
-    NotReadYet,
-    /// Telegram resolved the name to a public channel.
-    Available,
-    /// Telegram has no public channel with this name.
-    NotFound,
-    /// Every read failed so far, and none of them got an answer about the name.
-    Unavailable,
+/// Reads a stored word as the contract value that is written with the same word.
+pub(crate) fn stored_word<T: DeserializeOwned>(word: &str) -> Option<T> {
+    let word: StrDeserializer<'_, serde::de::value::Error> = word.into_deserializer();
+    T::deserialize(word).ok()
 }
 
-impl ChannelReadState {
-    /// The stored and served name of the state.
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::NotReadYet => "not_read_yet",
-            Self::Available => "available",
-            Self::NotFound => "not_found",
-            Self::Unavailable => "unavailable",
-        }
-    }
-
-    pub(crate) fn parse(stored: &str) -> Option<Self> {
-        [
-            Self::NotReadYet,
-            Self::Available,
-            Self::NotFound,
-            Self::Unavailable,
-        ]
-        .into_iter()
-        .find(|state| state.as_str() == stored)
+const fn state_word(state: ChannelReadState) -> &'static str {
+    match state {
+        ChannelReadState::NotReadYet => "not_read_yet",
+        ChannelReadState::Available => "available",
+        ChannelReadState::NotFound => "not_found",
+        ChannelReadState::Unavailable => "unavailable",
     }
 }
 
@@ -136,8 +117,7 @@ impl SubscriptionRepository {
                     channel_username,
                     first_activated_at,
                     enabled,
-                    read_state: ChannelReadState::parse(&state)
-                        .ok_or(SubscriptionError::Storage)?,
+                    read_state: stored_word(&state).ok_or(SubscriptionError::Storage)?,
                     read_state_at: at,
                 })
             },
@@ -163,7 +143,7 @@ pub(crate) async fn record_read(
     )
     .bind(run_id)
     .bind(channel_id)
-    .bind(told.as_str())
+    .bind(state_word(told))
     .execute(pool)
     .await?;
     Ok(())

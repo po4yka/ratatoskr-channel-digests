@@ -153,7 +153,6 @@ impl SeededResult {
             "citation_count": self.citation_count,
             "result_digest": {"algorithm": "sha256", "hex": digest_hex},
             "recap": recap,
-            "sources": [],
             "window": {"start_at": "2026-08-20T10:00:00Z", "end_at": "2026-08-21T10:00:00Z"},
             "output_language": "ru",
             "trigger": "on_demand"

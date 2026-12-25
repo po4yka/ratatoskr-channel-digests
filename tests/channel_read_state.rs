@@ -4,8 +4,9 @@ use std::collections::VecDeque;
 use std::sync::Mutex;
 use std::time::Duration;
 
+use ratatoskr_channel_digest_contracts::ChannelReadState;
 use ratatoskr_channel_digests::{
-    ChannelReadState, Database, ProviderError, ProviderPage, ProviderPost, PublicChannelProvider,
+    Database, ProviderError, ProviderPage, ProviderPost, PublicChannelProvider,
     PublicChannelUsername, RunExecutor, SubscriptionRepository,
 };
 use uuid::Uuid;
