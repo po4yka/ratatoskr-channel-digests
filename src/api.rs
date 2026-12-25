@@ -9,11 +9,12 @@ use axum::response::{IntoResponse as _, Response};
 use axum::routing::get;
 use axum::{Extension, Json, Router};
 use ratatoskr_channel_digest_contracts::{
-    ChannelDigestFailureClass, ChannelDigestOutcome, ChannelDigestRecapDocument,
+    ChannelDigestCitation, ChannelDigestCitedSource, ChannelDigestFailureClass,
+    ChannelDigestOutcome, ChannelDigestPageCursor, ChannelDigestRecapDocument,
     ChannelDigestResultId, ChannelDigestResultPage, ChannelDigestResultSummary,
     ChannelDigestResultView, ChannelDigestRunId, ChannelDigestSubscriptionId,
-    ChannelDigestSubscriptionPage, ChannelDigestSubscriptionView, ChannelUsername,
-    HEADER_DIGEST_RUN_ID, HEADER_MANIFEST_DIGEST, HEADER_OWNER_ID,
+    ChannelDigestSubscriptionPage, ChannelDigestSubscriptionView, ChannelPostLink, ChannelUsername,
+    DigestWindow, HEADER_DIGEST_RUN_ID, HEADER_MANIFEST_DIGEST, HEADER_OWNER_ID,
 };
 use ratatoskr_identifiers::{
     ContentDigest, DigestAlgorithm, DigestHex, Extensions, UserId, WireTimestamp,
@@ -21,6 +22,8 @@ use ratatoskr_identifiers::{
 use serde::Deserialize;
 use uuid::Uuid;
 
+use crate::api_reads::{self, CitedSource, ReadError, ResultRow, Slice, SubscriptionRow};
+use crate::subscriptions::stored_word;
 use crate::{KnowledgeResultReadError, KnowledgeResultReader};
 
 #[derive(Debug, Clone)]
@@ -34,23 +37,12 @@ pub(crate) struct ApiState {
 #[derive(Debug, Clone, Copy)]
 struct AuthorizedOwner(Uuid);
 
-type ResultRow = (
-    Uuid,
-    Uuid,
-    String,
-    Option<Uuid>,
-    Option<String>,
-    i32,
-    Option<String>,
-);
-
-type SummaryRow = (Uuid, Uuid, String, Option<String>, String);
-
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct PageQuery {
     #[serde(default = "default_page_size")]
     page_size: usize,
+    cursor: Option<String>,
 }
 
 fn default_page_size() -> usize {
@@ -135,56 +127,88 @@ async fn ready(State(state): State<ApiState>) -> StatusCode {
 /// Largest page size a caller may ask for, fixed by the public contract.
 const MAX_REQUESTED_PAGE_SIZE: usize = 100;
 
-/// A valid request is clamped to the configured ceiling instead of refused, so a lower
+/// The requested part of a list.
+///
+/// A valid page size is clamped to the configured ceiling instead of refused, so a lower
 /// `RATATOSKR__LIMITS__PAGE_SIZE` cannot turn Platform's valid request into a client error.
-fn checked_page_size(state: &ApiState, page: &PageQuery) -> Result<i64, StatusCode> {
+fn slice(state: &ApiState, page: &PageQuery) -> Result<Slice, StatusCode> {
     if page.page_size == 0 || page.page_size > MAX_REQUESTED_PAGE_SIZE {
         return Err(StatusCode::BAD_REQUEST);
     }
-    let clamped = page.page_size.min(state.page_limit);
-    Ok(i64::try_from(clamped).unwrap_or(i64::MAX))
+    let after = page
+        .cursor
+        .as_deref()
+        .map(Uuid::parse_str)
+        .transpose()
+        .map_err(|_| StatusCode::BAD_REQUEST)?;
+    Ok(Slice {
+        after,
+        limit: page.page_size.min(state.page_limit),
+    })
+}
+
+fn read_failure(error: ReadError) -> StatusCode {
+    match error {
+        ReadError::Cursor => StatusCode::BAD_REQUEST,
+        ReadError::Storage => {
+            result_failure(StatusCode::SERVICE_UNAVAILABLE, "storage_unavailable")
+        }
+    }
+}
+
+fn stored_value_invalid() -> StatusCode {
+    result_failure(StatusCode::INTERNAL_SERVER_ERROR, "stored_value_invalid")
 }
 
 async fn list_subscriptions(
     State(state): State<ApiState>,
     Extension(owner): Extension<AuthorizedOwner>,
     Query(page): Query<PageQuery>,
-) -> Response {
-    let limit = match checked_page_size(&state, &page) {
-        Ok(limit) => limit,
-        Err(status) => return status.into_response(),
+) -> Result<Json<ChannelDigestSubscriptionPage>, StatusCode> {
+    let page = api_reads::subscriptions(&state.pool, owner.0, slice(&state, &page)?)
+        .await
+        .map_err(read_failure)?;
+    Ok(Json(ChannelDigestSubscriptionPage {
+        subscriptions: page
+            .items
+            .iter()
+            .map(subscription_view)
+            .collect::<Option<_>>()
+            .ok_or_else(stored_value_invalid)?,
+        next_cursor: next_cursor(page.next)?,
+        extensions: Extensions::new(),
+    }))
+}
+
+fn subscription_view(row: &SubscriptionRow) -> Option<ChannelDigestSubscriptionView> {
+    let view = ChannelDigestSubscriptionView {
+        subscription_id: ChannelDigestSubscriptionId::parse(&row.subscription_id.to_string())
+            .ok()?,
+        channel_username: ChannelUsername::parse(&row.username).ok()?,
+        enabled: row.enabled,
+        read_state: stored_word(&row.read_state)?,
+        read_state_at: match &row.read_state_at {
+            Some(at) => Some(instant(at)?),
+            None => None,
+        },
+        extensions: Extensions::new(),
     };
-    let rows: Result<Vec<(Uuid, String, bool)>, _> = sqlx::query_as(
-        "select s.subscription_id, c.username, s.enabled from channel_digests.subscriptions s join channel_digests.channels c using (channel_id) where s.owner_id = $1 order by s.first_activated_at desc, s.subscription_id desc limit $2",
-    )
-    .bind(owner.0)
-    .bind(limit)
-    .fetch_all(&state.pool)
-    .await;
-    let Ok(rows) = rows else {
-        return StatusCode::SERVICE_UNAVAILABLE.into_response();
-    };
-    let views: Option<Vec<ChannelDigestSubscriptionView>> = rows
-        .into_iter()
-        .map(|(subscription_id, username, enabled)| {
-            Some(ChannelDigestSubscriptionView {
-                subscription_id: ChannelDigestSubscriptionId::parse(&subscription_id.to_string())
-                    .ok()?,
-                channel_username: ChannelUsername::parse(&username).ok()?,
-                enabled,
-                extensions: Extensions::new(),
-            })
-        })
-        .collect();
-    match views {
-        Some(subscriptions) => Json(ChannelDigestSubscriptionPage {
-            subscriptions,
-            extensions: Extensions::new(),
-        })
-        .into_response(),
-        None => result_failure(StatusCode::INTERNAL_SERVER_ERROR, "stored_value_invalid")
-            .into_response(),
-    }
+    view.validate().ok()?;
+    Some(view)
+}
+
+fn next_cursor(next: Option<Uuid>) -> Result<Option<ChannelDigestPageCursor>, StatusCode> {
+    next.map(|next| ChannelDigestPageCursor::parse(&next.to_string()))
+        .transpose()
+        .map_err(|_| stored_value_invalid())
+}
+
+/// The stored instant as the contract writes it.
+fn instant(stored: &str) -> Option<WireTimestamp> {
+    stored
+        .parse::<jiff::Timestamp>()
+        .map(WireTimestamp::from_jiff)
+        .ok()
 }
 
 /// Serves the stored canonical manifest text verbatim when every claim matches the stored row.
@@ -239,53 +263,51 @@ async fn list_results(
     State(state): State<ApiState>,
     Extension(owner): Extension<AuthorizedOwner>,
     Query(page): Query<PageQuery>,
-) -> Response {
-    let limit = match checked_page_size(&state, &page) {
-        Ok(limit) => limit,
-        Err(status) => return status.into_response(),
-    };
-    let rows: Result<Vec<SummaryRow>, _> = sqlx::query_as(
-        "select result_id, run_id, outcome, safe_failure_class, to_char(created_at at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') from channel_digests.digest_results where owner_id = $1 order by created_at desc, result_id desc limit $2",
-    )
-    .bind(owner.0)
-    .bind(limit)
-    .fetch_all(&state.pool)
-    .await;
-    let Ok(rows) = rows else {
-        return StatusCode::SERVICE_UNAVAILABLE.into_response();
-    };
-    match rows
-        .into_iter()
-        .map(result_summary)
-        .collect::<Option<Vec<_>>>()
-    {
-        Some(results) => Json(ChannelDigestResultPage {
-            results,
-            extensions: Extensions::new(),
-        })
-        .into_response(),
-        None => result_failure(StatusCode::INTERNAL_SERVER_ERROR, "stored_value_invalid")
-            .into_response(),
-    }
+) -> Result<Json<ChannelDigestResultPage>, StatusCode> {
+    let page = api_reads::results(&state.pool, owner.0, slice(&state, &page)?)
+        .await
+        .map_err(read_failure)?;
+    Ok(Json(ChannelDigestResultPage {
+        results: page
+            .items
+            .iter()
+            .map(result_summary)
+            .collect::<Option<_>>()
+            .ok_or_else(stored_value_invalid)?,
+        next_cursor: next_cursor(page.next)?,
+        extensions: Extensions::new(),
+    }))
 }
 
-fn result_summary(
-    (result_id, run_id, outcome, failure_class, created_at): SummaryRow,
-) -> Option<ChannelDigestResultSummary> {
+fn result_summary(row: &ResultRow) -> Option<ChannelDigestResultSummary> {
     Some(ChannelDigestResultSummary {
-        result_id: ChannelDigestResultId::parse(&result_id.to_string()).ok()?,
-        run_id: ChannelDigestRunId::parse(&run_id.to_string()).ok()?,
-        outcome: outcome_of(&outcome)?,
-        safe_failure_class: failure_class
-            .map(|class| ChannelDigestFailureClass::parse(&class))
-            .transpose()
-            .ok()?,
-        created_at: created_at
-            .parse::<jiff::Timestamp>()
-            .map(WireTimestamp::from_jiff)
-            .ok()?,
+        result_id: ChannelDigestResultId::parse(&row.result_id.to_string()).ok()?,
+        run_id: ChannelDigestRunId::parse(&row.run_id.to_string()).ok()?,
+        outcome: outcome_of(&row.outcome)?,
+        safe_failure_class: failure_class(row)?,
+        created_at: instant(&row.created_at)?,
+        window: window(row)?,
+        output_language: stored_word(&row.output_language)?,
+        trigger: stored_word(&row.trigger)?,
         extensions: Extensions::new(),
     })
+}
+
+/// The failure class of a failed result. The outer `None` is an invalid stored value.
+#[allow(
+    clippy::option_option,
+    reason = "an absent class and an invalid one are different answers"
+)]
+fn failure_class(row: &ResultRow) -> Option<Option<ChannelDigestFailureClass>> {
+    row.safe_failure_class
+        .as_deref()
+        .map(ChannelDigestFailureClass::parse)
+        .transpose()
+        .ok()
+}
+
+fn window(row: &ResultRow) -> Option<DigestWindow> {
+    DigestWindow::new(instant(&row.window_start)?, instant(&row.window_end)?).ok()
 }
 
 fn outcome_of(stored: &str) -> Option<ChannelDigestOutcome> {
@@ -301,62 +323,55 @@ async fn get_result(
     State(state): State<ApiState>,
     Extension(owner): Extension<AuthorizedOwner>,
     Path(result_id): Path<Uuid>,
-) -> Response {
-    let row: Result<Option<ResultRow>, _> = sqlx::query_as(
-        "select result_id, run_id, outcome, recap_id, result_digest_hex, citation_count, safe_failure_class from channel_digests.digest_results where result_id = $1 and owner_id = $2",
-    )
-    .bind(result_id)
-    .bind(owner.0)
-    .fetch_optional(&state.pool)
-    .await;
-    let row = match row {
-        Ok(Some(row)) => row,
-        Ok(None) => return StatusCode::NOT_FOUND.into_response(),
-        Err(_) => {
-            return result_failure(StatusCode::SERVICE_UNAVAILABLE, "storage_unavailable")
-                .into_response();
-        }
-    };
-    match result_view(&state.result_reader, row).await {
-        Ok(view) => Json(view).into_response(),
-        Err(status) => status.into_response(),
+) -> Result<Json<ChannelDigestResultView>, StatusCode> {
+    let row = api_reads::result(&state.pool, owner.0, result_id)
+        .await
+        .map_err(read_failure)?
+        .ok_or(StatusCode::NOT_FOUND)?;
+    let mut view = local_view(&row).ok_or_else(stored_value_invalid)?;
+    if view.outcome != ChannelDigestOutcome::Failed {
+        add_recap(&state, owner, &row, &mut view).await?;
     }
+    Ok(Json(view))
 }
 
-/// Builds the typed result view; a completed or partial result reads its recap from Knowledge.
-async fn result_view(
-    reader: &KnowledgeResultReader,
-    row: ResultRow,
-) -> Result<ChannelDigestResultView, StatusCode> {
-    let (result_id, run_id, outcome, recap_id, digest_hex, citations, failure_class) = row;
-    let invalid = || result_failure(StatusCode::INTERNAL_SERVER_ERROR, "stored_value_invalid");
-    let result_id = ChannelDigestResultId::parse(&result_id.to_string()).map_err(|_| invalid())?;
-    let run_id = ChannelDigestRunId::parse(&run_id.to_string()).map_err(|_| invalid())?;
-    let outcome = outcome_of(&outcome).ok_or_else(invalid)?;
-    if outcome == ChannelDigestOutcome::Failed {
-        return Ok(ChannelDigestResultView {
-            result_id,
-            run_id,
-            outcome,
-            recap_id: None,
-            citation_count: None,
-            result_digest: None,
-            recap: None,
-            safe_failure_class: failure_class
-                .map(|class| ChannelDigestFailureClass::parse(&class))
-                .transpose()
-                .map_err(|_| invalid())?,
-            extensions: Extensions::new(),
-        });
-    }
-    let (Some(recap_id), Some(digest_hex)) = (recap_id, digest_hex) else {
+/// The members of a result view that this service holds. They are all that a failed result has.
+fn local_view(row: &ResultRow) -> Option<ChannelDigestResultView> {
+    Some(ChannelDigestResultView {
+        result_id: ChannelDigestResultId::parse(&row.result_id.to_string()).ok()?,
+        run_id: ChannelDigestRunId::parse(&row.run_id.to_string()).ok()?,
+        outcome: outcome_of(&row.outcome)?,
+        recap_id: None,
+        citation_count: None,
+        result_digest: None,
+        recap: None,
+        safe_failure_class: failure_class(row)?,
+        window: window(row)?,
+        output_language: stored_word(&row.output_language)?,
+        trigger: stored_word(&row.trigger)?,
+        created_at: instant(&row.created_at)?,
+        sources: Vec::new(),
+        extensions: Extensions::new(),
+    })
+}
+
+/// Reads the recap of a completed or partial result from Knowledge, and its sources from here.
+async fn add_recap(
+    state: &ApiState,
+    owner: AuthorizedOwner,
+    row: &ResultRow,
+    view: &mut ChannelDigestResultView,
+) -> Result<(), StatusCode> {
+    let (Some(recap_id), Some(digest_hex)) = (row.recap_id, row.result_digest_hex.as_deref())
+    else {
         return Err(result_failure(
             StatusCode::BAD_GATEWAY,
             "local_linkage_invalid",
         ));
     };
-    let projection = reader
-        .read(recap_id, &digest_hex)
+    let projection = state
+        .result_reader
+        .read(recap_id, digest_hex)
         .await
         .map_err(|error| match error {
             KnowledgeResultReadError::Unavailable => {
@@ -366,24 +381,37 @@ async fn result_view(
                 result_failure(StatusCode::BAD_GATEWAY, "upstream_invalid")
             }
         })?;
-    let invalid_upstream = || result_failure(StatusCode::BAD_GATEWAY, "upstream_invalid");
-    let members = projection
-        .recap
-        .as_object()
-        .cloned()
-        .ok_or_else(invalid_upstream)?;
-    Ok(ChannelDigestResultView {
-        result_id,
-        run_id,
-        outcome,
-        recap_id: Some(recap_id),
-        citation_count: Some(u16::try_from(citations).map_err(|_| invalid())?),
-        result_digest: Some(ContentDigest {
-            algorithm: DigestAlgorithm::Sha256,
-            hex: DigestHex::parse(&projection.result_digest_hex).map_err(|_| invalid_upstream())?,
-        }),
-        recap: Some(ChannelDigestRecapDocument { members }),
-        safe_failure_class: None,
+    let recap: ChannelDigestRecapDocument = serde_json::from_value(projection.recap)
+        .map_err(|_| result_failure(StatusCode::BAD_GATEWAY, "upstream_invalid"))?;
+    view.sources = api_reads::cited_sources(
+        &state.pool,
+        owner.0,
+        row.manifest_id,
+        recap.citations().map(ChannelDigestCitation::as_str),
+    )
+    .await
+    .map_err(read_failure)?
+    .iter()
+    .map(cited_source)
+    .collect::<Option<_>>()
+    .ok_or_else(stored_value_invalid)?;
+    view.recap_id = Some(recap_id);
+    view.citation_count =
+        Some(u16::try_from(row.citation_count).map_err(|_| stored_value_invalid())?);
+    view.result_digest = Some(ContentDigest {
+        algorithm: DigestAlgorithm::Sha256,
+        hex: DigestHex::parse(&projection.result_digest_hex).map_err(|_| stored_value_invalid())?,
+    });
+    view.recap = Some(recap);
+    view.validate().map_err(|_| stored_value_invalid())
+}
+
+fn cited_source(source: &CitedSource) -> Option<ChannelDigestCitedSource> {
+    Some(ChannelDigestCitedSource {
+        citation: ChannelDigestCitation::parse(&source.citation).ok()?,
+        channel_username: ChannelUsername::parse(&source.channel_username).ok()?,
+        published_at: instant(&source.published_at)?,
+        public_link: ChannelPostLink::parse(&source.public_link).ok()?,
         extensions: Extensions::new(),
     })
 }

@@ -14,15 +14,21 @@ Routes are:
 - `GET /ready` requires the bearer only, with no owner header, and answers `200` while the database
   answers `select 1` and `503` otherwise. It sits outside `/v1` and is how Platform and Knowledge
   probe this service. `/live` stays `404` on this listener; liveness is on the operator plane;
-- `GET /v1/subscriptions?page_size=<1..100>` (default 50), newest first by first activation;
-- `GET /v1/results?page_size=<1..100>` (default 50), newest first, as content-free summaries
-  (`result_id`, `run_id`, `outcome`, `safe_failure_class`, `created_at`);
+- `GET /v1/subscriptions?page_size=<1..100>&cursor=<next_cursor>` (default 50 items), newest first by
+  first activation, with `read_state` and `read_state_at`, see the
+  [spec](specs/channel-digest-service.md#state-of-the-channel);
+- `GET /v1/results?page_size=<1..100>&cursor=<next_cursor>` (default 50 items), newest first, as
+  content-free summaries (`result_id`, `run_id`, `outcome`, `safe_failure_class`, `created_at`,
+  `window`, `output_language`, `trigger`);
 - `GET /v1/results/{result_id}`;
 - `GET /v1/manifests/{manifest_id}`.
 
 Both lists clamp `page_size` to the configured `RATATOSKR__LIMITS__PAGE_SIZE` (default 100): a valid
 request above the ceiling, and the default of 50 under a lower ceiling, return a page of at most the
 ceiling instead of a `400`. Zero, a value above 100 and a non-number remain `400`.
+
+A list with more items behind it has `next_cursor`, which the next request sends back as `cursor`. It
+is absent on the last page. A cursor that names no item of the caller is a `400` with an empty body.
 
 `GET /v1/manifests/{manifest_id}` also requires the claims `X-Ratatoskr-Digest-Run-Id` (bare run
 UUID) and `X-Ratatoskr-Manifest-Digest` (64 lowercase hex). It answers `200` with
@@ -49,12 +55,45 @@ fact:
   "recap_id": "<knowledge-analysis-uuid>",
   "citation_count": 2,
   "result_digest": { "algorithm": "sha256", "hex": "<64 lowercase hex>" },
-  "recap": { "title": "...", "summary": "...", "citations": [] }
+  "recap": {
+    "contract_version": "channel_digest_recap.v1",
+    "prompt_version": "channel_digest_recap_prompt.v1",
+    "context_version": "channel_digest_recap_context.v1",
+    "output_language": "ru",
+    "manifest_digest": { "algorithm": "sha256", "hex": "<64 lowercase hex>" },
+    "headline": "...",
+    "overview": "...",
+    "topics": [
+      { "label": "...", "summary": "...", "citations": ["channel-post-revision:<uuid>"] }
+    ],
+    "notable_items": [
+      { "title": "...", "summary": "...", "citations": ["channel-post-revision:<uuid>"] }
+    ],
+    "coverage": {
+      "selected_count": 2, "included_count": 2, "omitted_count": 0, "channel_count": 1
+    },
+    "warnings": ["limited_evidence"]
+  },
+  "sources": [
+    {
+      "citation": "channel-post-revision:<uuid>",
+      "channel_username": "example_channel",
+      "published_at": "2026-08-20T12:00:00Z",
+      "public_link": "https://t.me/example_channel/5"
+    }
+  ],
+  "created_at": "2026-08-21T10:01:00Z",
+  "window": { "start_at": "2026-08-20T10:00:00Z", "end_at": "2026-08-21T10:00:00Z" },
+  "output_language": "ru",
+  "trigger": "on_demand"
 }
 ```
 
-The nested recap is an opaque Knowledge-owned JSON object. A failed result is local and minimized to
-`result_id`, `run_id`, `outcome`, and `safe_failure_class`; it does not contact Knowledge. Missing or
+Knowledge owns the recap, and its members are those that Knowledge stores. `sources` comes from the
+revisions stored here and has no text of a post. A citation without a stored revision has no entry in
+it. `citation_count` counts the posts in the context of Knowledge, not the citations. A failed result is
+local and minimized to `result_id`, `run_id`, `outcome`, `safe_failure_class`, `created_at`, `window`,
+`output_language` and `trigger`; it does not contact Knowledge. Missing or
 foreign local results return `404` before any dependency request. Knowledge transport failures,
 timeouts, and `5xx` return content-free `503`; `401`, `403`, `404`, redirects, oversized or malformed
 JSON, unknown envelope fields, and identity/digest mismatch return content-free `502`. No result
@@ -126,7 +165,8 @@ reports, once per operation and status: the message id is derived from both.
 | run selects no source and acquisition was complete | `succeeded` | `no_sources` | no results, same transaction as the run's `completed` state |
 | Knowledge completion | `succeeded` or `partially_succeeded` | `completed` | one `channel_digest.result` reference; omitted sources add the warning `channel_digest.context_omitted` and an incomplete acquisition adds `channel_digest.acquisition_incomplete`, either one making the status `partially_succeeded` |
 | Knowledge failure | `failed` | `recap` | `channel_digest.recap.<safe_failure_class>`, retryable for `provider_unavailable`, `provider_timeout`, `manifest_unavailable` |
-| every channel unavailable, or no source after an incomplete acquisition | `failed` | `acquiring` | `channel_digest.provider_unavailable`, retryable, same transaction as the run's `failed` state |
+| no source, and the only channels that were not read have no public channel at Telegram | `failed` | `acquiring` | `channel_digest.channels_not_found`, not retryable, same transaction as the run's `failed` state |
+| no source, and a channel was not read, or only in part, for another reason | `failed` | `acquiring` | `channel_digest.provider_unavailable`, retryable, same transaction as the run's `failed` state |
 | manifest bound or validity | `failed` | `manifest` | `channel_digest.manifest_invalid`, not retryable, same transaction as the run's `failed` state |
 | schedule occurrence fanned out | `succeeded` | `fanned_out` | on the occurrence operation, which the fanned-out runs reuse for correlation |
 

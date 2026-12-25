@@ -114,7 +114,23 @@ Tests: `tests/provider_session.rs`, `src/envelopes.rs`.
 - A repeated enable or disable gives the same single subscription and keeps its first activation time. Disabling keeps the past runs and their evidence.
 - For another owner a subscription looks the same as an absent one.
 
-Tests: `tests/subscriptions.rs`, `tests/schema.rs`.
+### State of the channel
+
+The command stores a subscription without a call to Telegram, so a mistyped name is accepted like a correct one. The runs of the owner find out. Each run asks Telegram for the name of each active subscription and stores what the answer told:
+
+| `read_state` | Meaning | Replaces |
+|---|---|---|
+| `not_read_yet` | no run of this owner has asked yet | nothing |
+| `available` | the name belongs to a public channel | every state |
+| `not_found` | the name is free or not valid, or it belongs to a user, a group or a community | every state |
+| `unavailable` | the question got no answer: a time limit, a network error, a flood wait or a session refused in the run | only `not_read_yet` and `unavailable` |
+
+- `read_state_at` is the time of the state. It is absent only for `not_read_yet`. A failure after an answer changes neither the state nor the time, so after an outage of nine days a channel is `available` with a time nine days old.
+- `available` says that the channel exists, not that every page of its posts was read. The outcome of the run says that.
+- While no session works, no run starts to read, and a new subscription stays `not_read_yet`.
+- The state belongs to the subscription and not to the channel. Another owner who subscribes to the same channel sees `not_read_yet` until their own first run. Disabling and enabling keep it, and a disabled subscription is not read.
+
+Tests: `tests/subscriptions.rs`, `tests/schema.rs`, `tests/channel_read_state.rs`, `src/provider.rs`.
 
 ## Commands
 
@@ -165,7 +181,7 @@ Tests: `tests/registration.rs`.
 
 A run is marked `acquisition_incomplete` when one of these is true:
 
-- a subscribed channel was unavailable;
+- a subscribed channel was unavailable, or Telegram has no public channel with its name;
 - a walk stopped at a provider error after it already had pages;
 - a post of the window has text, and Telegram gave none of it;
 - a walk reached the page limit while every page still reached into the window (checkpoint `page_limit`);
@@ -218,7 +234,7 @@ Tests: `tests/deleted_posts.rs`, `tests/manifest_sources.rs`.
   - Telegram did not give all of it, or it holds a block that this version cannot read. That text can also be missing in the middle.
 - The `content_digest` of a source is that of its text in the manifest. The manifest row has the number of marked sources in `truncated_count`, and a WARN `digest_posts_truncated` gives it without content. The run stays complete.
 - One transaction stores the manifest, the channel and message ids it holds, the change to `waiting_recap` and exactly one recap request without post text. After a restart the same request goes out again, and there is no second manifest.
-- Without a selected post there is no manifest and no request. When everything was read, the run is `completed` with the stage `no_sources`. When something was not read, it is `failed` with `provider_unavailable`.
+- Without a selected post there is no manifest and no request. When everything was read, the run is `completed` with the stage `no_sources`. When something was not read, it is `failed` with `provider_unavailable`, or with `channels_not_found` when the only channels that were not read are `not_found`.
 - When the selection cannot form a valid manifest, the run is `failed` with `manifest_invalid`.
 
 Tests: `tests/manifest.rs`, `tests/manifest_size.rs`, `tests/manifest_sources.rs`, `tests/executor.rs`.
@@ -242,11 +258,12 @@ Each on-demand operation ends with one valid terminal `OperationReported`, queue
 | nothing to digest, all read | `succeeded` | stage `no_sources` |
 | recap complete | `succeeded` | one `channel_digest.result` reference |
 | recap partial | `partially_succeeded` | the result reference, and `channel_digest.context_omitted` when Knowledge omitted sources, `channel_digest.acquisition_incomplete` when the run is marked so |
-| no channel could be read, or no post after an incomplete read | `failed` | `channel_digest.provider_unavailable`, retryable |
+| no post, and the only channels that were not read are `not_found` | `failed` | `channel_digest.channels_not_found`, not retryable |
+| no post, and a channel could not be read, or only in part, for another reason | `failed` | `channel_digest.provider_unavailable`, retryable |
 | the manifest is not valid | `failed` | `channel_digest.manifest_invalid`, not retryable |
 | Knowledge failed | `failed` | `channel_digest.recap.<class>`, retryable for `provider_unavailable`, `provider_timeout` and `manifest_unavailable` |
 
-Tests: `tests/operation_reports.rs`, `tests/incomplete_acquisition.rs`.
+Tests: `tests/operation_reports.rs`, `tests/incomplete_acquisition.rs`, `tests/channel_read_state.rs`.
 
 ## Bus
 
@@ -261,8 +278,11 @@ Tests: `services/worker/tests/authorized_bus.rs`, `services/worker/tests/boot.rs
 
 - `GET /ready` needs only the bearer secret: `200` while the database answers, `503` otherwise, `401` without the secret. Every `/v1` route needs the secret and an owner header, and gives `401` without one of them.
 - A foreign and a missing item give the same `404`. Every answer carries `Cache-Control: no-store`. No answer holds a provider credential, a raw error or unrelated post text.
-- Subscriptions and results use the contract view types. Result lists show only the caller's results, newest first, without recap text.
+- Subscriptions and results use the contract view types. A list shows only the items of the caller, newest first, and a result list has no recap text.
+- Every result, in the list and alone, names the `window`, the `output_language` and the `trigger` (`on_demand` or `scheduled`) of its run.
+- The result list holds only runs that got an answer from Knowledge. A run without a post, without a readable channel or past its deadline has no result, and only its operation tells about it.
 - A list accepts a `page_size` from 1 to 100 and returns at most `RATATOSKR__LIMITS__PAGE_SIZE` items. Zero, more than 100 or a non-number gives `400`.
+- While more items follow, a list has `next_cursor`. The same request with this value in `cursor` gives the items after it, so every item can be reached. Items that arrive in between do not move the later pages. The last page has no `next_cursor`. A cursor is opaque, and one that names no item of the caller gives `400` with an empty body, whether it is malformed, unknown or of another owner.
 
 **Manifest.** The answer is the stored text, byte for byte. The caller must give the owner, the run id and the digest.
 
@@ -274,11 +294,15 @@ Tests: `services/worker/tests/authorized_bus.rs`, `services/worker/tests/boot.rs
 
 **Result.** The local row is read first, so a foreign or missing result never reaches Knowledge.
 
-- A failed result gives only the result id, run id, outcome and safe failure class, without a call to Knowledge.
+- A failed result gives only the result id, run id, outcome, safe failure class, creation time and the facts of its run, without a call to Knowledge.
 - A completed or partial result is returned with the recap only when the analysis id and the SHA-256 from Knowledge equal the stored ones.
-- When Knowledge is unreachable or answers a 5xx, the answer is `503`. When its answer is refused, malformed, larger than the configured limit (at most 65536 bytes), foreign or has another digest, the answer is `502`. Neither holds recap text, upstream detail or a secret. There is no automatic retry.
+- `sources` has one entry for each cited revision, in the order of the first citation: the topics first, then the notable items. An entry has the citation as the recap writes it, the username of the channel, the publication time and the public link, and never text of the post.
+- The entries come from the stored revisions of the manifest of this result. They stay when retention removes the text of the post and of the manifest. They also stay for a withdrawn post, whose link then leads nowhere.
+- A citation whose revision is not stored, or belongs to no message of this manifest, has no entry. The recap keeps the citation, the answer stays `200`, and a WARN `cited_source_missing` gives the counts. No code deletes a revision, so this is only a guard. Without any entry the member `sources` is absent.
+- `citation_count` is the number of posts that Knowledge put into its context. It is not the number of citations or of `sources`.
+- When Knowledge is unreachable or answers a 5xx, the answer is `503`. When its answer is refused, malformed, not a recap of the contract type, larger than the configured limit (at most 65536 bytes), foreign or has another digest, the answer is `502`. Neither holds recap text, upstream detail or a secret. There is no automatic retry.
 
-Tests: `services/api/tests/api.rs`, `services/api/tests/views.rs`, `tests/result_projection.rs`.
+Tests: `services/api/tests/api.rs`, `services/api/tests/views.rs`, `services/api/tests/digest_page.rs`, `tests/result_projection.rs`.
 
 ## Retention and privacy
 

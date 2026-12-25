@@ -152,7 +152,10 @@ impl SeededResult {
             "recap_id": analysis_id,
             "citation_count": self.citation_count,
             "result_digest": {"algorithm": "sha256", "hex": digest_hex},
-            "recap": recap
+            "recap": recap,
+            "window": {"start_at": "2026-08-20T10:00:00Z", "end_at": "2026-08-21T10:00:00Z"},
+            "output_language": "ru",
+            "trigger": "on_demand"
         }))
     }
 
@@ -239,12 +242,37 @@ pub(crate) fn successful_seed(
         result_digest_hex: Some(digest_pair.repeat(32)),
         citation_count,
         safe_failure_class: None,
-        recap: Some(json!({
-            "title": label,
-            "summary": RECAP_SENTINEL,
-            "citations": [{"ordinal": 1, "label": label}]
-        })),
+        recap: Some(recap(
+            label,
+            &[&format!("channel-post-revision:{}", Uuid::now_v7())],
+            &[],
+        )),
     }
+}
+
+/// A recap with every member that Knowledge stores, with one topic and, when `notable` is not
+/// empty, one notable item.
+pub(crate) fn recap(label: &str, topic: &[&str], notable: &[&str]) -> Value {
+    let notable_items = if notable.is_empty() {
+        json!([])
+    } else {
+        json!([{"title": label, "summary": RECAP_SENTINEL, "citations": notable}])
+    };
+    json!({
+        "contract_version": "channel_digest_recap.v1",
+        "prompt_version": "channel_digest_recap_prompt.v1",
+        "context_version": "channel_digest_recap_context.v1",
+        "output_language": "ru",
+        "manifest_digest": {"algorithm": "sha256", "hex": "aa".repeat(32)},
+        "headline": label,
+        "overview": RECAP_SENTINEL,
+        "topics": [{"label": label, "summary": RECAP_SENTINEL, "citations": topic}],
+        "notable_items": notable_items,
+        "coverage": {
+            "selected_count": 2, "included_count": 2, "omitted_count": 0, "channel_count": 1
+        },
+        "warnings": ["limited_evidence"]
+    })
 }
 
 pub(crate) async fn insert_seed(

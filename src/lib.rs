@@ -5,6 +5,7 @@
 
 mod acquisition;
 mod api;
+mod api_reads;
 mod beginning;
 mod bus;
 mod config;

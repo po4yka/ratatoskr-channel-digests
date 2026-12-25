@@ -1,5 +1,6 @@
 //! Real API-role process lifecycle behavior.
 
+mod common;
 mod support;
 
 use std::collections::HashMap;
@@ -9,6 +10,7 @@ use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 
+use common::recap;
 use ratatoskr_channel_digests::Database;
 use serde_json::json;
 use support::{FakeResponse, RecordingKnowledge};
@@ -34,7 +36,7 @@ fn api_and_worker_roles_are_separate_ready_and_bounded() -> Result<(), Box<dyn s
         serde_json::to_string(&json!({
             "analysis_id": seeded.analysis_id,
             "result_digest": {"algorithm": "sha256", "hex": seeded.result_digest_hex},
-            "recap": {"title": "restart-safe recap", "citations": []}
+            "recap": recap("restart-safe recap", &["channel-post-revision:018f0000-0000-7000-8000-000000000b01"], &[])
         }))?,
     );
     let mut knowledge = RecordingKnowledge::start(responses, KNOWLEDGE_AUTHORIZATION)?;
