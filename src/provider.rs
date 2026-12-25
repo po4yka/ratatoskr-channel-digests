@@ -12,6 +12,7 @@ use grammers_mtsender::InvocationError;
 use grammers_session::SessionData;
 use grammers_session::storages::MemorySession;
 use grammers_session::types::{DcOption, PeerInfo, UpdatesState};
+use zeroize::Zeroizing;
 
 use crate::SessionMaterial;
 use crate::rich_text::{self, PostText};
@@ -191,25 +192,8 @@ impl MtProtoPublicChannelProvider {
         session: &SessionMaterial,
         timeout: Duration,
     ) -> Result<Self, ProviderError> {
-        let persisted: PersistedSession = serde_json::from_slice(session.as_bytes())
-            .map_err(|_| ProviderError::ReauthorizationRequired)?;
-        if !(1..=5).contains(&persisted.home_dc) {
-            return Err(ProviderError::ReauthorizationRequired);
-        }
-        let data = SessionData {
-            home_dc: persisted.home_dc,
-            dc_options: persisted
-                .dc_options
-                .into_iter()
-                .map(|option| (option.id, option))
-                .collect(),
-            peer_infos: persisted
-                .peer_infos
-                .into_iter()
-                .map(|peer| (peer.id(), peer))
-                .collect(),
-            updates_state: persisted.updates_state,
-        };
+        let data =
+            decode_session(session.as_bytes()).ok_or(ProviderError::ReauthorizationRequired)?;
         let pool = SenderPool::new(Arc::new(MemorySession::from(data)), api_id);
         let client = grammers_client::Client::new(pool.handle);
         let runner = tokio::spawn(pool.runner.run());
@@ -358,7 +342,38 @@ fn classify_invocation_error(error: InvocationError) -> ProviderError {
     }
 }
 
-#[derive(Debug, serde::Deserialize)]
+/// Reads the decrypted session file.
+pub(crate) fn decode_session(bytes: &[u8]) -> Option<SessionData> {
+    let persisted: PersistedSession = serde_json::from_slice(bytes).ok()?;
+    (1..=5).contains(&persisted.home_dc).then(|| SessionData {
+        home_dc: persisted.home_dc,
+        dc_options: persisted
+            .dc_options
+            .into_iter()
+            .map(|option| (option.id, option))
+            .collect(),
+        peer_infos: persisted
+            .peer_infos
+            .into_iter()
+            .map(|peer| (peer.id(), peer))
+            .collect(),
+        updates_state: persisted.updates_state,
+    })
+}
+
+/// Writes what [`decode_session`] reads.
+pub(crate) fn encode_session(data: SessionData) -> Option<Zeroizing<Vec<u8>>> {
+    serde_json::to_vec(&PersistedSession {
+        home_dc: data.home_dc,
+        dc_options: data.dc_options.into_values().collect(),
+        peer_infos: data.peer_infos.into_values().collect(),
+        updates_state: data.updates_state,
+    })
+    .ok()
+    .map(Zeroizing::new)
+}
+
+#[derive(serde::Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 struct PersistedSession {
     home_dc: i32,

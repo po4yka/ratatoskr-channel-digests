@@ -18,8 +18,9 @@ RATATOSKR__BUS__NKEY_SEED_PATH=/etc/ratatoskr/channel-digests.nkey
 # registered.
 RATATOSKR__PROVIDER__API_ID=12345
 RATATOSKR__PROVIDER__API_HASH=CHANGE-ME
-RATATOSKR__PROVIDER__SESSION_FILE=/etc/ratatoskr/secrets/channel-digests-session.enc
-RATATOSKR__PROVIDER__SESSION_KEY_FILE=/etc/ratatoskr/secrets/channel-digests-session.key
+# `ratatoskr-channel-digests-worker login` writes both files; docs/OPERATIONS.md has the command.
+RATATOSKR__PROVIDER__SESSION_FILE=/var/lib/ratatoskr-channel-digests/session.enc
+RATATOSKR__PROVIDER__SESSION_KEY_FILE=/var/lib/ratatoskr-channel-digests/session.key
 # The daily digest schedule this worker registers with Platform at start. CHANGE-ME: this user id
 # MUST exist and be active in identity.users, because Platform has no system principal and rejects a
 # registration whose owner is not a user. The value below is a placeholder shape, not a real user.

@@ -12,7 +12,8 @@ Both processes load configuration through `Config::load` (`src/config.rs`) with 
 ## Library modules (`src/`)
 
 - `config.rs`, `database.rs` — strict configuration and the finite PostgreSQL pool shared by both roles.
-- `session.rs` — the fail-closed encrypted MTProto session boundary; only constructed for the worker.
+- `session.rs` — the fail-closed encrypted MTProto session boundary, which reads and replaces the two files; only constructed for the worker.
+- `login.rs`, `terminal.rs`, `telegram_sign_in.rs` — the `login` command of the worker: the steps of a sign-in, the questions on the terminal, and the grammers calls behind the `TelegramSignIn` trait.
 - `provider.rs` — the narrow public-channel provider capability (`PublicChannelProvider`) and its grammers-backed implementation; accepts only canonical usernames.
 - `provider_supervision.rs`, `provider_status.rs` — keep the provider connection, stop calling Telegram when it refuses the session, store that answer, and queue one notification for each owner with an active subscription in the same transaction.
 - `rich_text.rs` — turns the blocks of a rich message into plain text and says when text is missing; `acquisition.rs` asks Telegram for the rest.

@@ -57,9 +57,13 @@ fn session_files_are_separate_worker_only_and_fail_closed() -> Result<(), Box<dy
 }
 
 fn worker(session: &Path, key: &Path) -> Command {
+    worker_command("check-config", session, key)
+}
+
+fn worker_command(name: &str, session: &Path, key: &Path) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_ratatoskr-channel-digests-worker"));
     command
-        .arg("check-config")
+        .arg(name)
         .env("RATATOSKR__DATABASE__URL", database_url())
         .env("RATATOSKR__AUTH__SERVICE_SECRET", "synthetic")
         .env("RATATOSKR__PROVIDER__API_ID", "12345")
@@ -99,5 +103,29 @@ fn write_encrypted_session(
     let mut bytes = nonce.to_vec();
     bytes.extend_from_slice(&ciphertext);
     std::fs::write(path, bytes)?;
+    Ok(())
+}
+
+#[test]
+fn login_needs_no_session_files_and_refuses_anything_but_a_terminal()
+-> Result<(), Box<dyn std::error::Error>> {
+    let fixture =
+        std::env::temp_dir().join(format!("channel-digest-login-{}", uuid::Uuid::now_v7()));
+    std::fs::create_dir_all(&fixture)?;
+    let output = worker_command(
+        "login",
+        &fixture.join("session.enc"),
+        &fixture.join("session.key"),
+    )
+    .stdin(std::process::Stdio::null())
+    .output()?;
+    assert_eq!(output.status.code(), Some(1));
+    let diagnostic = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        diagnostic.starts_with("login: login needs a terminal"),
+        "{diagnostic}"
+    );
+    assert_eq!(std::fs::read_dir(&fixture)?.count(), 0);
+    let _ignored = std::fs::remove_dir_all(fixture);
     Ok(())
 }

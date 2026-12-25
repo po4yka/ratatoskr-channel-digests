@@ -57,9 +57,9 @@ UMask=0077
 # `ratatoskr` is the shared group of every Ratatoskr unit: /etc/ratatoskr is 0750 root:ratatoskr and
 # /mnt/nvme/ratatoskr/logs 0770 root:ratatoskr.
 SupplementaryGroups=ratatoskr
-# The worker does not start without its nkey seed and the two session files. The worker user owns
-# them with mode 0600, and the service refuses a session file that the group can read.
-ReadOnlyPaths=/etc/ratatoskr/channel-digests.nkey /etc/ratatoskr/secrets/channel-digests-session.enc /etc/ratatoskr/secrets/channel-digests-session.key
+# The worker does not start without its nkey seed and the two session files, which its `login`
+# command writes (docs/OPERATIONS.md). The service refuses a session file that the group can read.
+ReadOnlyPaths=/etc/ratatoskr/channel-digests.nkey /var/lib/ratatoskr-channel-digests/session.enc /var/lib/ratatoskr-channel-digests/session.key
 
 [Install]
 WantedBy=ratatoskr.target

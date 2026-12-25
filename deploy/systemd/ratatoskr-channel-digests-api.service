@@ -57,7 +57,7 @@ UMask=0077
 # /mnt/nvme/ratatoskr/logs 0770 root:ratatoskr.
 SupplementaryGroups=ratatoskr
 # The API role has no provider and no bus authority, so it cannot see the files of the worker.
-InaccessiblePaths=-/etc/ratatoskr/secrets -/etc/ratatoskr/channel-digests.nkey -/etc/ratatoskr/channel-digests-worker.conf
+InaccessiblePaths=-/etc/ratatoskr/secrets -/var/lib/ratatoskr-channel-digests -/etc/ratatoskr/channel-digests.nkey -/etc/ratatoskr/channel-digests-worker.conf
 
 [Install]
 WantedBy=ratatoskr.target

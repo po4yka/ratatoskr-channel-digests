@@ -67,6 +67,20 @@ Tests: `tests/config.rs`, `tests/deployment_profile.rs`.
 
 Tests: `services/worker/tests/session.rs`, `tests/provider_policy.rs`.
 
+### Sign-in
+
+`ratatoskr-channel-digests-worker login` makes the two session files. It reads the configuration of the worker and needs neither the files, the database nor the bus.
+
+- It asks on the terminal for the phone number, for the login code and, when the account has one, for the two-step password. The terminal does not show the code and the password. Without a terminal it refuses. It takes no value from an argument.
+- A phone number of 7 to 15 digits is sent; other signs in it are ignored. Each of the three questions accepts 3 answers. One step at Telegram takes at most 30 seconds.
+- It writes no log. An error is one line on standard error and names a safe reason: for a waiting time the seconds, for another refusal the numeric code of Telegram. It holds no entered value. The exit code is 1.
+- Before it asks, it checks that both files can be written, that the two paths differ, and that the user who runs it owns the folder. So a wrong folder costs no login code.
+- The files are replaced only after Telegram accepted the sign-in. Each run makes a new random key. Both files are complete on disk with mode `0600` before the first rename. When the second rename fails, the old key comes back and the new session is ended at Telegram. A power loss between the renames leaves a pair that the worker refuses.
+- An interrupt (Ctrl-C or SIGTERM), a closed terminal or a refusal leaves the old files unchanged.
+- It does not end the previous session. The owner of the account does that in the list of devices.
+
+Tests: `tests/login.rs`, `src/telegram_sign_in.rs`, `src/terminal.rs`, `services/worker/tests/session.rs`. They use a double in place of Telegram.
+
 ### Connection and refused session
 
 The worker keeps one connection and reads runs on it once a second. `/ready` of the worker names what is down.

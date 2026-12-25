@@ -5,6 +5,11 @@ ciphertext/key settings; files are separate, regular, owner-only (`0600`) artifa
 authorization fail closed, diagnostics contain stable classes rather than values or paths, and the
 API process has no provider configuration.
 
+The worker's `login` command handles the phone number, the login code and the two-step password. It
+takes them only from a terminal, shows neither the code nor the password, installs no log subscriber
+and prints finite reasons. It runs as the worker's user, not as root. The library keeps its own
+copies of the entered values until the process ends.
+
 Provider input is untrusted. The adapter admits only canonical public usernames and provides no
 dialog enumeration, numeric peer, invite, private/group, join, or leave operation. Calls, pages,
 post sizes, selected sources, channels, retries, concurrency, and shutdown are finite. Provider
