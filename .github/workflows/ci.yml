@@ -88,3 +88,65 @@ jobs:
             exit 1
           fi
       - run: git diff --check
+
+  # The artifact the deployment runs, built for the architecture it runs on, and started once.
+  #
+  # The gate above certifies an x86-64 build. The target is `aarch64` with glibc 2.36
+  # (`ratatoskr-workspace/docs/DEPLOYMENT_TARGET.md`), so this job builds the Dockerfile natively on
+  # an arm64 runner and starts both roles. A native runner, not QEMU: this repository is public, so
+  # GitHub's arm64 runners cost nothing, and emulating the build takes hours.
+  artifact:
+    name: linux/arm64 artifact
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build the image
+        run: |
+          docker build \
+            --build-arg RATATOSKR_GIT_SHA="$GITHUB_SHA" \
+            --tag ratatoskr-channel-digests:ci .
+
+      # The deployable set, exactly. `export` is the stage `ratatoskr-workspace`'s
+      # reusable-release-artifact workflow publishes; its check refuses a binary no unit starts as
+      # firmly as a missing one.
+      - name: The export stage holds exactly the API and the worker, for aarch64
+        run: |
+          set -euo pipefail
+          docker buildx build \
+            --target export \
+            --build-arg RATATOSKR_GIT_SHA="$GITHUB_SHA" \
+            --output "type=local,dest=$RUNNER_TEMP/export" .
+          actual=$(python3 -c 'import os, sys; print(" ".join(sorted(os.listdir(sys.argv[1]))))' "$RUNNER_TEMP/export")
+          expected="ratatoskr-channel-digests-api ratatoskr-channel-digests-worker"
+          if [ "$actual" != "$expected" ]; then
+            echo "::error::the export stage holds '$actual', expected '$expected'"
+            exit 1
+          fi
+          for binary in $expected; do
+            file "$RUNNER_TEMP/export/$binary" | tee /dev/stderr | grep -q 'ARM aarch64'
+          done
+
+      # The API becomes ready and stops cleanly. The worker has a synthetic session and no route out
+      # of its network, so it never calls Telegram; it says that the provider is unavailable and
+      # stops cleanly.
+      - name: Both roles start and stop cleanly
+        run: bash .github/scripts/smoke-artifact.sh ratatoskr-channel-digests:ci
+
+  # The artifact of this commit, published only after the gate and the arm64 smoke test have passed
+  # on it: `ghcr.io/po4yka/ratatoskr-channel-digests:sha-<commit>` with SHA256SUMS, an SPDX SBOM and a
+  # build-provenance attestation. The steps live once, in ratatoskr-workspace
+  # (`docs/specs/release-artifacts.md`). A tag that already exists is never moved.
+  release-artifact:
+    needs: [gate, artifact]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    permissions:
+      contents: read
+      packages: write      # push to ghcr.io
+      id-token: write      # the OIDC token the attestation is signed with
+      attestations: write  # record the attestation against this repository
+    uses: po4yka/ratatoskr-workspace/.github/workflows/reusable-release-artifact.yml@42353aa155bf415d51dce8a94a2b55ecb5d5a05c # zizmor: ignore[stale-action-refs,ref-version-mismatch]
