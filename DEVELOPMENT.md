@@ -19,6 +19,20 @@ cargo build --workspace --release --locked --jobs 2
 
 It then enforces the 850-line Rust source ceiling and a content/credential-to-outbox audit, and runs `git diff --check`. Locally, prefix each compiler-backed command with `build-gate --`.
 
+Two more jobs handle the release artifact. `artifact` builds the `Dockerfile` on an arm64 runner, checks that its
+`export` stage holds exactly the two binaries that `deploy/systemd/` starts, and runs
+`.github/scripts/smoke-artifact.sh`. `release-artifact` publishes the binaries, on `main` only, after `gate` and
+`artifact` passed; see [OPERATIONS.md](docs/OPERATIONS.md#release-artifact). To run the smoke test on your own
+architecture:
+
+```sh
+docker build --tag ratatoskr-channel-digests:ci .
+bash .github/scripts/smoke-artifact.sh ratatoskr-channel-digests:ci
+```
+
+The smoke test starts its own PostgreSQL on a network without a route out. The worker gets a synthetic session from
+`.github/scripts/synthetic-session.py`, so it never calls Telegram.
+
 ## Test services
 
 Start disposable PostgreSQL 17 and NATS JetStream fixtures before the gate, on the ports and with the

@@ -136,6 +136,25 @@ the error code of the `failed` report with the causation `command:<message_id>`.
 for 8 days.
 A command that cannot be attributed is terminated and appears only as a bus redelivery counter.
 
+## Release artifact
+
+CI publishes the two binaries for `linux/arm64` for each commit on `main`, after the gate and the arm64 smoke test
+passed on it: `ghcr.io/po4yka/ratatoskr-channel-digests:sha-<full commit SHA>`. The artifact holds
+`ratatoskr-channel-digests-api`, `ratatoskr-channel-digests-worker`, `SHA256SUMS` and an SPDX SBOM. The rules are in
+[release-artifacts](https://github.com/po4yka/ratatoskr-workspace/blob/main/docs/specs/release-artifacts.md), and the
+playbook of the workspace installs only such an artifact. To check one by hand:
+
+```sh
+commit=<full commit SHA>
+image=ghcr.io/po4yka/ratatoskr-channel-digests
+digest=$(oras resolve "$image:sha-$commit")
+gh attestation verify "oci://$image@$digest" --repo po4yka/ratatoskr-channel-digests \
+  --source-digest "$commit" \
+  --signer-workflow po4yka/ratatoskr-workspace/.github/workflows/reusable-release-artifact.yml
+oras pull "$image@$digest" --output channel-digests-artifact
+(cd channel-digests-artifact && sha256sum --check SHA256SUMS)
+```
+
 ## Units
 
 `deploy/systemd/` has one unit for each role, and `deploy/sysusers.d/` the user that it runs as. Install the
@@ -149,8 +168,13 @@ owns, and run `check-config` before each start.
 | `ratatoskr-channel-digests-worker` | `ratatoskr-channel-digests` | `/etc/ratatoskr/channel-digests-worker.conf`, `/etc/ratatoskr/channel-digests.nkey`, and in `/etc/ratatoskr/secrets` `channel-digests-session.enc` and `channel-digests-session.key` |
 
 The worker's user is shorter than the name of its unit, because `systemd-sysusers` refuses a name of more than
-31 characters. It must own the nkey seed and both session files with mode `0600`, and must be able to enter
+31 characters. It must own both session files with mode `0600`, must be able to read the nkey seed, and must be able to enter
 `/etc/ratatoskr/secrets`. No live host has started these units yet.
+
+Without the nkey seed or a session file the worker's unit does not start: systemd refuses the missing path
+(`status=226/NAMESPACE`) and tries again every 10 seconds. The API does not need the session, so it runs and
+answers reads. Commands for the worker wait in their durables. Do not enable the worker's unit before the
+session files exist.
 
 ## Shipped examples
 
