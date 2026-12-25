@@ -45,9 +45,9 @@ impl From<ReportError> for CoordinatorError {
 /// Closed reason a run ends without a recap.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RunFailure {
-    /// Every subscribed channel was unavailable.
+    /// Posts are missing because a channel gave no answer or was read only in part.
     ProviderUnavailable,
-    /// Telegram answered for every subscribed channel that it does not exist.
+    /// Posts are missing only because Telegram has no public channel with a subscribed name.
     ChannelsNotFound,
     /// The selected sources cannot form a valid manifest.
     ManifestInvalid,
@@ -80,7 +80,9 @@ impl RunFailure {
     fn message(self) -> &'static str {
         match self {
             Self::ProviderUnavailable => "The channel posts could not be read from Telegram.",
-            Self::ChannelsNotFound => "Telegram has no public channel with the subscribed names.",
+            Self::ChannelsNotFound => {
+                "No post was found, and Telegram has no public channel for one or more subscribed names."
+            }
             Self::ManifestInvalid => "The selected posts cannot form a digest manifest.",
         }
     }

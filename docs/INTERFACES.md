@@ -165,8 +165,8 @@ reports, once per operation and status: the message id is derived from both.
 | run selects no source and acquisition was complete | `succeeded` | `no_sources` | no results, same transaction as the run's `completed` state |
 | Knowledge completion | `succeeded` or `partially_succeeded` | `completed` | one `channel_digest.result` reference; omitted sources add the warning `channel_digest.context_omitted` and an incomplete acquisition adds `channel_digest.acquisition_incomplete`, either one making the status `partially_succeeded` |
 | Knowledge failure | `failed` | `recap` | `channel_digest.recap.<safe_failure_class>`, retryable for `provider_unavailable`, `provider_timeout`, `manifest_unavailable` |
-| Telegram has no public channel for any subscribed name | `failed` | `acquiring` | `channel_digest.channels_not_found`, not retryable, same transaction as the run's `failed` state |
-| no channel readable for another reason, or no source after an incomplete acquisition | `failed` | `acquiring` | `channel_digest.provider_unavailable`, retryable, same transaction as the run's `failed` state |
+| no source, and the only channels that were not read have no public channel at Telegram | `failed` | `acquiring` | `channel_digest.channels_not_found`, not retryable, same transaction as the run's `failed` state |
+| no source, and a channel was not read, or only in part, for another reason | `failed` | `acquiring` | `channel_digest.provider_unavailable`, retryable, same transaction as the run's `failed` state |
 | manifest bound or validity | `failed` | `manifest` | `channel_digest.manifest_invalid`, not retryable, same transaction as the run's `failed` state |
 | schedule occurrence fanned out | `succeeded` | `fanned_out` | on the occurrence operation, which the fanned-out runs reuse for correlation |
 

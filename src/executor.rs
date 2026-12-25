@@ -69,8 +69,9 @@ struct Selection {
 enum Acquired {
     /// Every subscribed channel was read to the end of the window.
     Complete,
-    /// The run can proceed, but at least one channel was unavailable or only partly read.
-    Incomplete,
+    /// The run can proceed, but at least one channel was not or only partly read. It fails for this
+    /// reason when it selects no post.
+    Incomplete(RunFailure),
     /// A provider wait defers the whole tick.
     Deferred,
     /// The run ends here, because not one subscribed channel could be read.
@@ -117,7 +118,7 @@ impl<P: PublicChannelProvider + Sync> RunExecutor<P> {
         }
         let subscriptions = self.subscribed_channels(run.owner_id).await?;
         let coordinator = DigestCoordinator::new(self.pool.clone());
-        let incomplete = match self.acquire(&run, &subscriptions).await {
+        let shortfall = match self.acquire(&run, &subscriptions).await {
             Acquired::Deferred => return Ok(true),
             Acquired::Failed(failure) => {
                 coordinator
@@ -126,8 +127,8 @@ impl<P: PublicChannelProvider + Sync> RunExecutor<P> {
                     .map_err(|_| RunExecutionError)?;
                 return Ok(true);
             }
-            Acquired::Complete => false,
-            Acquired::Incomplete => true,
+            Acquired::Complete => None,
+            Acquired::Incomplete(failure) => Some(failure),
         };
         let selection = self.select_sources(&run).await?;
         let truncated = selection.eligible > selection.sources.len();
@@ -139,9 +140,9 @@ impl<P: PublicChannelProvider + Sync> RunExecutor<P> {
                 "the window held more posts than one digest takes"
             );
         }
-        let incomplete = incomplete || truncated;
-        self.record_acquisition(run.run_id, incomplete).await?;
-        self.commit(&coordinator, &run, &selection.sources, incomplete)
+        self.record_acquisition(run.run_id, shortfall.is_some() || truncated)
+            .await?;
+        self.commit(&coordinator, &run, &selection.sources, shortfall)
             .await?;
         Ok(true)
     }
@@ -248,7 +249,7 @@ impl<P: PublicChannelProvider + Sync> RunExecutor<P> {
         let mut successful_channels = 0_usize;
         let mut deferred_channels = 0_usize;
         let mut absent_channels = 0_usize;
-        let mut incomplete = false;
+        let mut unanswered = false;
         for (channel_id, username) in subscriptions {
             let outcome = engine
                 .execute(&AcquisitionRequest {
@@ -264,26 +265,24 @@ impl<P: PublicChannelProvider + Sync> RunExecutor<P> {
             match outcome {
                 Ok(report) => {
                     successful_channels += 1;
-                    incomplete |= report.partial;
+                    unanswered |= report.partial;
                 }
                 Err(AcquisitionError::Deferred) => deferred_channels += 1,
-                Err(AcquisitionError::NotFound) => {
-                    absent_channels += 1;
-                    incomplete = true;
-                }
-                Err(AcquisitionError::Unavailable) => incomplete = true,
+                Err(AcquisitionError::NotFound) => absent_channels += 1,
+                Err(AcquisitionError::Unavailable) => unanswered = true,
             }
         }
+        let failure = if unanswered {
+            RunFailure::ProviderUnavailable
+        } else {
+            RunFailure::ChannelsNotFound
+        };
         if deferred_channels > 0 {
             Acquired::Deferred
         } else if !subscriptions.is_empty() && successful_channels == 0 {
-            Acquired::Failed(if absent_channels == subscriptions.len() {
-                RunFailure::ChannelsNotFound
-            } else {
-                RunFailure::ProviderUnavailable
-            })
-        } else if incomplete {
-            Acquired::Incomplete
+            Acquired::Failed(failure)
+        } else if unanswered || absent_channels > 0 {
+            Acquired::Incomplete(failure)
         } else {
             Acquired::Complete
         }
@@ -393,19 +392,19 @@ impl<P: PublicChannelProvider + Sync> RunExecutor<P> {
 
     /// Completes an empty selection, fails an unbuildable one, or commits the manifest.
     ///
-    /// An empty selection after an incomplete acquisition is not an empty window: the run fails
-    /// as unavailable instead of completing.
+    /// An empty selection after an incomplete acquisition is not an empty window: the run fails with
+    /// the `shortfall` of the acquisition instead of completing.
     async fn commit(
         &self,
         coordinator: &DigestCoordinator,
         run: &PendingRun,
         sources: &[ManifestSource],
-        incomplete: bool,
+        shortfall: Option<RunFailure>,
     ) -> Result<(), RunExecutionError> {
         if sources.is_empty() {
-            let settled = if incomplete {
+            let settled = if let Some(failure) = shortfall {
                 coordinator
-                    .fail_run(run.run_id, run.owner_id, RunFailure::ProviderUnavailable)
+                    .fail_run(run.run_id, run.owner_id, failure)
                     .await
             } else {
                 coordinator

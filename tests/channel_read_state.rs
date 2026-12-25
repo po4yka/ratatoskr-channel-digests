@@ -117,23 +117,26 @@ async fn disabling_and_enabling_keeps_the_last_read() -> TestResult {
 }
 
 #[tokio::test]
-async fn a_run_whose_channels_all_do_not_exist_is_not_an_outage() -> TestResult {
+async fn a_run_without_posts_names_a_missing_channel_and_not_an_outage() -> TestResult {
+    let missing = Err(ProviderError::ChannelNotFound);
+    let unavailable = Err(ProviderError::Unavailable);
     for (label, answers, class, retryable) in [
         (
             "run_missing",
-            [
-                Err(ProviderError::ChannelNotFound),
-                Err(ProviderError::ChannelNotFound),
-            ],
+            [missing, missing],
             "channels_not_found",
             false,
         ),
+        ("run_quiet", [missing, Ok(())], "channels_not_found", false),
         (
             "run_mixed",
-            [
-                Err(ProviderError::ChannelNotFound),
-                Err(ProviderError::Unavailable),
-            ],
+            [missing, unavailable],
+            "provider_unavailable",
+            true,
+        ),
+        (
+            "run_outage",
+            [unavailable, Ok(())],
             "provider_unavailable",
             true,
         ),
@@ -148,7 +151,7 @@ async fn a_run_whose_channels_all_do_not_exist_is_not_an_outage() -> TestResult 
             )
             .await?;
 
-        let run_id = world.run(answers).await?;
+        let run_id = world.run_with(answers, Vec::new()).await?;
 
         let run: (String, Option<String>) = sqlx::query_as(
             "select state, safe_failure_class from channel_digests.digest_runs where run_id = $1",
@@ -156,7 +159,11 @@ async fn a_run_whose_channels_all_do_not_exist_is_not_an_outage() -> TestResult 
         .bind(run_id)
         .fetch_one(world.database.pool())
         .await?;
-        assert_eq!(run, ("failed".to_owned(), Some(class.to_owned())));
+        assert_eq!(
+            run,
+            ("failed".to_owned(), Some(class.to_owned())),
+            "{label}"
+        );
         let error: (serde_json::Value,) = sqlx::query_as(
             "select payload->'payload'->'error' from channel_digests.outbox
              where subject = 'evt.platform.operation.reported.v1'
@@ -166,7 +173,7 @@ async fn a_run_whose_channels_all_do_not_exist_is_not_an_outage() -> TestResult 
         .fetch_one(world.database.pool())
         .await?;
         assert_eq!(error.0["code"], format!("channel_digest.{class}"));
-        assert_eq!(error.0["retryable"], retryable);
+        assert_eq!(error.0["retryable"], retryable, "{label}");
         world.database.close().await;
     }
     Ok(())
@@ -205,10 +212,29 @@ impl World {
         Ok((subscription.read_state, subscription.read_state_at))
     }
 
-    /// Executes one new run whose resolutions answer with `answers`, and settles it.
+    /// Executes one new run whose resolutions answer with `answers` and whose channels hold a post.
     async fn run<const N: usize>(
         &self,
         answers: [Result<(), ProviderError>; N],
+    ) -> Result<Uuid, Box<dyn std::error::Error>> {
+        self.run_with(
+            answers,
+            vec![ProviderPost {
+                message_id: 7,
+                body: "synthetic post".to_owned(),
+                published_at: "2026-08-20T12:00:00Z".to_owned(),
+                deleted: false,
+                truncated: false,
+            }],
+        )
+        .await
+    }
+
+    /// Executes one new run whose resolutions answer with `answers` and whose channels hold `posts`.
+    async fn run_with<const N: usize>(
+        &self,
+        answers: [Result<(), ProviderError>; N],
+        posts: Vec<ProviderPost>,
     ) -> Result<Uuid, Box<dyn std::error::Error>> {
         // Other tests leave runs behind, and the executor takes the oldest one.
         sqlx::query(
@@ -228,7 +254,7 @@ impl World {
         .bind(run_id.to_string())
         .execute(self.database.pool())
         .await?;
-        let provider = AnsweringProvider(Mutex::new(answers.into()));
+        let provider = AnsweringProvider(Mutex::new(answers.into()), posts);
         assert!(
             RunExecutor::new(self.database.pool().clone(), provider)
                 .execute_one()
@@ -238,9 +264,13 @@ impl World {
     }
 }
 
-/// A provider whose resolutions answer in the given order, and whose channels hold one post.
+/// A provider whose resolutions answer in the given order, and whose channels hold the
+/// given posts.
 #[derive(Debug)]
-struct AnsweringProvider(Mutex<VecDeque<Result<(), ProviderError>>>);
+struct AnsweringProvider(
+    Mutex<VecDeque<Result<(), ProviderError>>>,
+    Vec<ProviderPost>,
+);
 
 impl PublicChannelProvider for AnsweringProvider {
     type Channel = ();
@@ -268,13 +298,7 @@ impl PublicChannelProvider for AnsweringProvider {
         _limit: usize,
     ) -> impl Future<Output = Result<ProviderPage, ProviderError>> + Send {
         std::future::ready(Ok(ProviderPage {
-            posts: vec![ProviderPost {
-                message_id: 7,
-                body: "synthetic post".to_owned(),
-                published_at: "2026-08-20T12:00:00Z".to_owned(),
-                deleted: false,
-                truncated: false,
-            }],
+            posts: self.1.clone(),
             next_before_message_id: None,
         }))
     }

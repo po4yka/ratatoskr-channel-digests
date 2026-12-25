@@ -234,7 +234,7 @@ Tests: `tests/deleted_posts.rs`, `tests/manifest_sources.rs`.
   - Telegram did not give all of it, or it holds a block that this version cannot read. That text can also be missing in the middle.
 - The `content_digest` of a source is that of its text in the manifest. The manifest row has the number of marked sources in `truncated_count`, and a WARN `digest_posts_truncated` gives it without content. The run stays complete.
 - One transaction stores the manifest, the channel and message ids it holds, the change to `waiting_recap` and exactly one recap request without post text. After a restart the same request goes out again, and there is no second manifest.
-- Without a selected post there is no manifest and no request. When everything was read, the run is `completed` with the stage `no_sources`. When something was not read, it is `failed` with `provider_unavailable`, or with `channels_not_found` when Telegram answered for every active subscription that the name has no public channel.
+- Without a selected post there is no manifest and no request. When everything was read, the run is `completed` with the stage `no_sources`. When something was not read, it is `failed` with `provider_unavailable`, or with `channels_not_found` when the only channels that were not read are `not_found`.
 - When the selection cannot form a valid manifest, the run is `failed` with `manifest_invalid`.
 
 Tests: `tests/manifest.rs`, `tests/manifest_size.rs`, `tests/manifest_sources.rs`, `tests/executor.rs`.
@@ -258,8 +258,8 @@ Each on-demand operation ends with one valid terminal `OperationReported`, queue
 | nothing to digest, all read | `succeeded` | stage `no_sources` |
 | recap complete | `succeeded` | one `channel_digest.result` reference |
 | recap partial | `partially_succeeded` | the result reference, and `channel_digest.context_omitted` when Knowledge omitted sources, `channel_digest.acquisition_incomplete` when the run is marked so |
-| every subscribed channel is `not_found` | `failed` | `channel_digest.channels_not_found`, not retryable |
-| no channel could be read for another reason, or no post after an incomplete read | `failed` | `channel_digest.provider_unavailable`, retryable |
+| no post, and the only channels that were not read are `not_found` | `failed` | `channel_digest.channels_not_found`, not retryable |
+| no post, and a channel could not be read, or only in part, for another reason | `failed` | `channel_digest.provider_unavailable`, retryable |
 | the manifest is not valid | `failed` | `channel_digest.manifest_invalid`, not retryable |
 | Knowledge failed | `failed` | `channel_digest.recap.<class>`, retryable for `provider_unavailable`, `provider_timeout` and `manifest_unavailable` |
 
