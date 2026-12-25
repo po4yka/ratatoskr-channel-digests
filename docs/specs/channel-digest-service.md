@@ -61,11 +61,25 @@ Tests: `tests/config.rs`, `tests/deployment_profile.rs`.
 ## Telegram access
 
 - Only the worker reads the session. The ciphertext and its key are separate files, and each must be a regular file that only its owner can read.
-- With an absent, damaged, unauthentic or too open file the worker does not start. It logs no byte and no path.
+- With an absent, damaged, unauthentic or too open file the worker does not start, and `check-config` fails. The one line on standard error names the configuration key of the file and the reason: it does not exist, this user cannot read it, it is not a regular file with mode 0600, it has a wrong size, or it does not decrypt. It holds no byte and no path. When both files are absent, it names the key file.
 - A locator must be a public username: 5 to 32 lowercase letters, digits or underscores, starting with a letter. An invite link, a message link or a numeric id is refused as an invalid channel before any provider call. A user, a group or a community behind a username is refused too.
 - The provider interface can resolve a public channel and read its posts. It has no function for a private channel, a group, a dialog or an invite, and none to join or leave.
 
 Tests: `services/worker/tests/session.rs`, `tests/provider_policy.rs`.
+
+### Sign-in
+
+`ratatoskr-channel-digests-worker login` makes the two session files. It reads the configuration of the worker and needs neither the files, the database nor the bus.
+
+- It asks on the terminal for the phone number, for the login code and, when the account has one, for the two-step password. The terminal does not show the code and the password. Without a terminal it refuses. It takes no value from an argument.
+- A phone number of 7 to 15 digits is sent; other signs in it are ignored. Each of the three questions accepts 3 answers. One step at Telegram takes at most 30 seconds.
+- It writes no log. An error is one line on standard error and names a safe reason: for a waiting time the seconds, for another refusal the numeric code of Telegram. It holds no entered value. The exit code is 1.
+- Before it asks, it checks that both files can be written, that the two paths differ, and that the user who runs it owns the folder. So a wrong folder costs no login code.
+- The files are replaced only after Telegram accepted the sign-in. Each run makes a new random key. Both files are complete on disk with mode `0600` before the first rename. When the second rename fails, the old key comes back and the new session is ended at Telegram. A power loss between the renames leaves a pair that the worker refuses.
+- An interrupt (Ctrl-C or SIGTERM), a closed terminal or a refusal leaves the old files unchanged.
+- It does not end the previous session. The owner of the account does that in the list of devices.
+
+Tests: `tests/login.rs`, `src/telegram_sign_in.rs`, `src/terminal.rs`, `services/worker/tests/session.rs`. They use a double in place of Telegram.
 
 ### Connection and refused session
 

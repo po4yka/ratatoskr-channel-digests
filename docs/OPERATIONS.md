@@ -165,11 +165,12 @@ owns, and run `check-config` before each start.
 | Role | User | Files that must exist |
 | --- | --- | --- |
 | `ratatoskr-channel-digests-api` | `ratatoskr-channel-digests-api` | `/etc/ratatoskr/channel-digests-api.conf` |
-| `ratatoskr-channel-digests-worker` | `ratatoskr-channel-digests` | `/etc/ratatoskr/channel-digests-worker.conf`, `/etc/ratatoskr/channel-digests.nkey`, and in `/etc/ratatoskr/secrets` `channel-digests-session.enc` and `channel-digests-session.key` |
+| `ratatoskr-channel-digests-worker` | `ratatoskr-channel-digests` | `/etc/ratatoskr/channel-digests-worker.conf`, `/etc/ratatoskr/channel-digests.nkey`, and in `/var/lib/ratatoskr-channel-digests` `session.enc` and `session.key` |
 
 The worker's user is shorter than the name of its unit, because `systemd-sysusers` refuses a name of more than
-31 characters. It must own both session files with mode `0600`, must be able to read the nkey seed, and must be able to enter
-`/etc/ratatoskr/secrets`. No live host has started these units yet.
+31 characters. It must be able to read the nkey seed. The `login` command of the worker makes
+the two session files; see [below](#session-provisioning-and-reauthorization). No live host has started these
+units yet.
 
 Without the nkey seed or a session file the worker's unit does not start: systemd refuses the missing path
 (`status=226/NAMESPACE`) and tries again every 10 seconds. The API does not need the session, so it runs and
@@ -187,32 +188,44 @@ the placeholders; the schedule owner in the worker file must be a user that exis
 
 ## Session provisioning and reauthorization
 
-Perform interactive first authorization only in a temporary owner-controlled environment using the
-approved Telegram application identity. Export a canonical grammers session JSON containing
-`home_dc`, `dc_options`, `peer_infos`, and
-`updates_state`; encrypt it with XChaCha20-Poly1305 using the associated data
-`ratatoskr-channel-digests-session-v1`. Store the 24-byte nonce before the ciphertext. Mount the
-ciphertext and key as separate regular files owned by the service with mode `0600`. Run:
+The owner of the Telegram account signs in on the host, with one command. It needs the worker's
+configuration with the real `API_ID` and `API_HASH`, the worker's user and the binary, but no session
+file, no database and no bus:
 
 ```sh
-install -d -m 0700 /run/ratatoskr-channel-digests-rotation
-install -m 0600 session.enc /run/ratatoskr-channel-digests-rotation/session.enc
-install -m 0600 session.key /run/ratatoskr-channel-digests-rotation/session.key
-systemctl show ratatoskr-channel-digests-worker -p User -p Group
-sudo -u ratatoskr-channel-digests /usr/local/bin/ratatoskr-channel-digests-worker check-config
+sudo systemd-run --pty --wait --collect --uid=ratatoskr-channel-digests \
+  -p EnvironmentFile=/etc/ratatoskr/channel-digests-worker.conf \
+  -p StateDirectory=ratatoskr-channel-digests -p StateDirectoryMode=0700 \
+  /usr/local/bin/ratatoskr-channel-digests-worker login
 ```
 
-The two `install` commands are staging examples: substitute only explicit operator-owned source
-files and the deployment's secret-store destinations. Review `check-config` before atomically
-repointing the worker environment. Remove the staging directory after successful rotation; never
-copy either artifact into `/mnt/nvme/ratatoskr/channel-digests`, a repository, or a ticket.
+systemd creates `/var/lib/ratatoskr-channel-digests` for the worker's user, so nothing runs as root.
+The command asks for the phone number, for the code that Telegram sends and, when the account has
+one, for the two-step password. The terminal does not show the code and the password. Then the
+command writes `session.enc` and the new key `session.key` into that folder, both with mode `0600`.
+Start the worker, or restart it, because it reads the files only at its start:
+
+```sh
+sudo systemctl restart ratatoskr-channel-digests-worker
+```
+
+Two facts for the owner of the account:
+
+- The sign-in shows up as a new device in the Telegram settings under "Devices". Ending that device
+  ends the session of the worker. After a repeated sign-in the old device stays in the list; end it
+  there by hand.
+- Telegram ends a session that two processes use at the same time. Never copy the two files to
+  another machine and never put them into a backup: sign in again instead.
+
+A failed or interrupted command leaves the old files as they were, and says why. After a power loss
+in the moment of the replacement the worker can refuse the files; sign in again then. Do not repeat
+the command quickly, because Telegram answers with a waiting time that grows.
 
 When Telegram refuses the session, the worker logs `provider_reauth_required`, its `/ready` answers
 `503` with the line `provider: reauth_required`, and each owner with an active subscription gets one
 notification. The worker does not try the session again and reads the files only at its start. First
 find out why the session ended: the account owner can end it in the Telegram settings, and Telegram
-ends a session that two processes used at the same time. Then disable schedule dispatch, stop the
-worker, replace both files atomically under owner control, rerun `check-config`, and start the
+ends a session that two processes used at the same time. Then sign in again as above and restart the
 worker. Never paste a key, session, phone code, or raw provider error into logs or tickets.
 
 ## Recovery and inspection

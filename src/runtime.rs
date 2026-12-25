@@ -340,20 +340,20 @@ impl Servers {
 }
 
 /// SIGTERM or SIGINT, caught from the start of the process on.
-struct StopSignal {
+pub(crate) struct StopSignal {
     terminate: Signal,
     interrupt: Signal,
 }
 
 impl StopSignal {
-    fn install() -> Result<Self, RuntimeError> {
+    pub(crate) fn install() -> Result<Self, RuntimeError> {
         Ok(Self {
             terminate: signal(SignalKind::terminate()).map_err(|_| RuntimeError::Signal)?,
             interrupt: signal(SignalKind::interrupt()).map_err(|_| RuntimeError::Signal)?,
         })
     }
 
-    async fn received(&mut self) {
+    pub(crate) async fn received(&mut self) {
         tokio::select! {
             _ = self.terminate.recv() => {}
             _ = self.interrupt.recv() => {}

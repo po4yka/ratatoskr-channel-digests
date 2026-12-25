@@ -112,11 +112,11 @@ fn shipped_examples_load_through_the_config_loader() -> TestResult {
     assert_eq!(provider.api_hash(), "CHANGE-ME");
     assert_eq!(
         provider.session_file,
-        PathBuf::from("/etc/ratatoskr/secrets/channel-digests-session.enc")
+        PathBuf::from("/var/lib/ratatoskr-channel-digests/session.enc")
     );
     assert_eq!(
         provider.session_key_file,
-        PathBuf::from("/etc/ratatoskr/secrets/channel-digests-session.key")
+        PathBuf::from("/var/lib/ratatoskr-channel-digests/session.key")
     );
     assert_eq!(worker.limits.run_deadline_seconds, 1_800);
     assert_eq!(
@@ -300,9 +300,15 @@ fn each_role_has_a_unit_that_starts_its_binary_with_its_example() -> TestResult 
     }
     let api =
         std::fs::read_to_string(root.join("deploy/systemd/ratatoskr-channel-digests-api.service"))?;
-    assert!(
-        directive(&api, "InaccessiblePaths")?.contains("/etc/ratatoskr/secrets"),
-        "the API role cannot open the session files"
-    );
+    let hidden = directive(&api, "InaccessiblePaths")?;
+    for path in [
+        "-/etc/ratatoskr/secrets",
+        "-/var/lib/ratatoskr-channel-digests",
+    ] {
+        assert!(
+            hidden.split_whitespace().any(|hidden| hidden == path),
+            "the API role cannot open {path}"
+        );
+    }
     Ok(())
 }

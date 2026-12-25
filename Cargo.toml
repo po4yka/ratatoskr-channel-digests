@@ -22,19 +22,22 @@ async-nats = { version = "0.53.0", default-features = false, features = ["aws-lc
 axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "query", "tokio"] }
 chacha20poly1305 = "0.11.0"
 futures-util = "0.3.34"
+getrandom = "0.4.4"
 grammers-client = "0.12.0"
 grammers-mtsender = "0.12.0"
 grammers-session = { version = "0.12.0", default-features = false, features = ["serde"] }
 jiff = "1.1.1"
 # grammers 0.12 returns jiff 0.2 timestamps; only `src/provider.rs` touches this major.
 jiff02 = { package = "jiff", version = "0.2.46" }
-ratatoskr-channel-digest-contracts = { git = "https://github.com/po4yka/ratatoskr-contracts.git", rev = "c60d3f803a79c3a164eee8dbca819b1091c37b14" }
-ratatoskr-error-contracts = { git = "https://github.com/po4yka/ratatoskr-contracts.git", rev = "c60d3f803a79c3a164eee8dbca819b1091c37b14" }
-ratatoskr-event-envelope = { git = "https://github.com/po4yka/ratatoskr-contracts.git", rev = "c60d3f803a79c3a164eee8dbca819b1091c37b14" }
-ratatoskr-identifiers = { git = "https://github.com/po4yka/ratatoskr-contracts.git", rev = "c60d3f803a79c3a164eee8dbca819b1091c37b14" }
-ratatoskr-notification-contracts = { git = "https://github.com/po4yka/ratatoskr-contracts.git", rev = "c60d3f803a79c3a164eee8dbca819b1091c37b14" }
-ratatoskr-operation-contracts = { git = "https://github.com/po4yka/ratatoskr-contracts.git", rev = "c60d3f803a79c3a164eee8dbca819b1091c37b14" }
-ratatoskr-service-runtime = { git = "https://github.com/po4yka/ratatoskr-contracts.git", rev = "c60d3f803a79c3a164eee8dbca819b1091c37b14" }
+# `term` turns off the echo of the terminal for `login`.
+nix = { version = "0.31.4", default-features = false, features = ["term"] }
+ratatoskr-channel-digest-contracts = { git = "https://github.com/po4yka/ratatoskr-contracts.git", rev = "07e556c54b702f70137860d53cacd18e63926edc" }
+ratatoskr-error-contracts = { git = "https://github.com/po4yka/ratatoskr-contracts.git", rev = "07e556c54b702f70137860d53cacd18e63926edc" }
+ratatoskr-event-envelope = { git = "https://github.com/po4yka/ratatoskr-contracts.git", rev = "07e556c54b702f70137860d53cacd18e63926edc" }
+ratatoskr-identifiers = { git = "https://github.com/po4yka/ratatoskr-contracts.git", rev = "07e556c54b702f70137860d53cacd18e63926edc" }
+ratatoskr-notification-contracts = { git = "https://github.com/po4yka/ratatoskr-contracts.git", rev = "07e556c54b702f70137860d53cacd18e63926edc" }
+ratatoskr-operation-contracts = { git = "https://github.com/po4yka/ratatoskr-contracts.git", rev = "07e556c54b702f70137860d53cacd18e63926edc" }
+ratatoskr-service-runtime = { git = "https://github.com/po4yka/ratatoskr-contracts.git", rev = "07e556c54b702f70137860d53cacd18e63926edc" }
 # No TLS feature, on purpose: the only HTTP client talks plain HTTP to a loopback service, and
 # `src/config.rs` refuses any other address. A future non-loopback client must add TLS with
 # compiled-in roots.
@@ -56,11 +59,13 @@ async-nats.workspace = true
 axum.workspace = true
 chacha20poly1305.workspace = true
 futures-util.workspace = true
+getrandom.workspace = true
 grammers-client.workspace = true
 grammers-mtsender.workspace = true
 grammers-session.workspace = true
 jiff.workspace = true
 jiff02.workspace = true
+nix.workspace = true
 ratatoskr-channel-digest-contracts.workspace = true
 ratatoskr-error-contracts.workspace = true
 ratatoskr-event-envelope.workspace = true

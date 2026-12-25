@@ -2158,7 +2158,7 @@ checksum = "63b8176103e19a2643978565ca18b50549f6101881c443590420e4dc998a3c69"
 [[package]]
 name = "ratatoskr-ai-archive-contracts"
 version = "0.1.0"
-source = "git+https://github.com/po4yka/ratatoskr-contracts.git?rev=c60d3f803a79c3a164eee8dbca819b1091c37b14#c60d3f803a79c3a164eee8dbca819b1091c37b14"
+source = "git+https://github.com/po4yka/ratatoskr-contracts.git?rev=07e556c54b702f70137860d53cacd18e63926edc#07e556c54b702f70137860d53cacd18e63926edc"
 dependencies = [
  "hex",
  "ratatoskr-error-contracts",
@@ -2175,7 +2175,7 @@ dependencies = [
 [[package]]
 name = "ratatoskr-channel-digest-contracts"
 version = "0.1.0"
-source = "git+https://github.com/po4yka/ratatoskr-contracts.git?rev=c60d3f803a79c3a164eee8dbca819b1091c37b14#c60d3f803a79c3a164eee8dbca819b1091c37b14"
+source = "git+https://github.com/po4yka/ratatoskr-contracts.git?rev=07e556c54b702f70137860d53cacd18e63926edc#07e556c54b702f70137860d53cacd18e63926edc"
 dependencies = [
  "hex",
  "jiff 1.1.1",
@@ -2198,11 +2198,13 @@ dependencies = [
  "axum",
  "chacha20poly1305",
  "futures-util",
+ "getrandom 0.4.4",
  "grammers-client",
  "grammers-mtsender",
  "grammers-session",
  "jiff 0.2.46",
  "jiff 1.1.1",
+ "nix",
  "ratatoskr-channel-digest-contracts",
  "ratatoskr-error-contracts",
  "ratatoskr-event-envelope",
@@ -2259,7 +2261,7 @@ dependencies = [
 [[package]]
 name = "ratatoskr-error-contracts"
 version = "0.1.0"
-source = "git+https://github.com/po4yka/ratatoskr-contracts.git?rev=c60d3f803a79c3a164eee8dbca819b1091c37b14#c60d3f803a79c3a164eee8dbca819b1091c37b14"
+source = "git+https://github.com/po4yka/ratatoskr-contracts.git?rev=07e556c54b702f70137860d53cacd18e63926edc#07e556c54b702f70137860d53cacd18e63926edc"
 dependencies = [
  "jiff 1.1.1",
  "ratatoskr-identifiers",
@@ -2274,7 +2276,7 @@ dependencies = [
 [[package]]
 name = "ratatoskr-event-envelope"
 version = "0.1.0"
-source = "git+https://github.com/po4yka/ratatoskr-contracts.git?rev=c60d3f803a79c3a164eee8dbca819b1091c37b14#c60d3f803a79c3a164eee8dbca819b1091c37b14"
+source = "git+https://github.com/po4yka/ratatoskr-contracts.git?rev=07e556c54b702f70137860d53cacd18e63926edc#07e556c54b702f70137860d53cacd18e63926edc"
 dependencies = [
  "jiff 1.1.1",
  "ratatoskr-identifiers",
@@ -2289,7 +2291,7 @@ dependencies = [
 [[package]]
 name = "ratatoskr-identifiers"
 version = "0.1.0"
-source = "git+https://github.com/po4yka/ratatoskr-contracts.git?rev=c60d3f803a79c3a164eee8dbca819b1091c37b14#c60d3f803a79c3a164eee8dbca819b1091c37b14"
+source = "git+https://github.com/po4yka/ratatoskr-contracts.git?rev=07e556c54b702f70137860d53cacd18e63926edc#07e556c54b702f70137860d53cacd18e63926edc"
 dependencies = [
  "jiff 1.1.1",
  "regex",
@@ -2303,7 +2305,7 @@ dependencies = [
 [[package]]
 name = "ratatoskr-notification-contracts"
 version = "0.1.0"
-source = "git+https://github.com/po4yka/ratatoskr-contracts.git?rev=c60d3f803a79c3a164eee8dbca819b1091c37b14#c60d3f803a79c3a164eee8dbca819b1091c37b14"
+source = "git+https://github.com/po4yka/ratatoskr-contracts.git?rev=07e556c54b702f70137860d53cacd18e63926edc#07e556c54b702f70137860d53cacd18e63926edc"
 dependencies = [
  "ratatoskr-event-envelope",
  "ratatoskr-identifiers",
@@ -2317,7 +2319,7 @@ dependencies = [
 [[package]]
 name = "ratatoskr-operation-contracts"
 version = "0.1.0"
-source = "git+https://github.com/po4yka/ratatoskr-contracts.git?rev=c60d3f803a79c3a164eee8dbca819b1091c37b14#c60d3f803a79c3a164eee8dbca819b1091c37b14"
+source = "git+https://github.com/po4yka/ratatoskr-contracts.git?rev=07e556c54b702f70137860d53cacd18e63926edc#07e556c54b702f70137860d53cacd18e63926edc"
 dependencies = [
  "jiff 1.1.1",
  "ratatoskr-ai-archive-contracts",
@@ -2335,7 +2337,7 @@ dependencies = [
 [[package]]
 name = "ratatoskr-service-runtime"
 version = "0.1.0"
-source = "git+https://github.com/po4yka/ratatoskr-contracts.git?rev=c60d3f803a79c3a164eee8dbca819b1091c37b14#c60d3f803a79c3a164eee8dbca819b1091c37b14"
+source = "git+https://github.com/po4yka/ratatoskr-contracts.git?rev=07e556c54b702f70137860d53cacd18e63926edc#07e556c54b702f70137860d53cacd18e63926edc"
 dependencies = [
  "async-nats",
  "futures-util",

@@ -67,6 +67,10 @@ Both binaries accept `check-config`. It parses strict role-specific settings and
 authenticates the bounded encrypted session file without binding ports or contacting Telegram.
 Diagnostics report only stable error classes and key names.
 
+The worker also has `login`, which signs in to Telegram and writes the session files; see
+[OPERATIONS.md](docs/OPERATIONS.md#session-provisioning-and-reauthorization). It is a real sign-in to a real
+account, so do not run it in a test.
+
 ## After you clone
 
 Turn on the pre-commit hook, which refuses a private key or a credential in a URL. Git cannot turn it on
