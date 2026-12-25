@@ -1,3 +1,5 @@
+-- Both processes apply this file at every start. `create index if not exists` locks its table against
+-- writers before it sees that the index is there, so each index asks the catalogue first.
 create schema if not exists channel_digests;
 
 -- The last answer of Telegram about the session. A network failure is no answer and is not stored.
@@ -33,8 +35,10 @@ create table if not exists channel_digests.subscriptions (
     check ((read_state = 'not_read_yet') = (read_state_at is null)),
     unique (owner_id, channel_id)
 );
-create index if not exists subscriptions_owner_active_idx
-    on channel_digests.subscriptions (owner_id, enabled, first_activated_at);
+do $$ begin if to_regclass('channel_digests.subscriptions_owner_active_idx') is null then
+    create index subscriptions_owner_active_idx
+        on channel_digests.subscriptions (owner_id, enabled, first_activated_at);
+end if; end $$;
 
 create or replace function channel_digests.set_subscription(
     requested_subscription_id uuid,
@@ -105,8 +109,10 @@ create table if not exists channel_digests.post_revisions (
     minimized_at timestamptz,
     unique (channel_id, provider_message_id, content_sha256, truncated)
 );
-create index if not exists post_revisions_window_idx
-    on channel_digests.post_revisions (channel_id, published_at, provider_message_id);
+do $$ begin if to_regclass('channel_digests.post_revisions_window_idx') is null then
+    create index post_revisions_window_idx
+        on channel_digests.post_revisions (channel_id, published_at, provider_message_id);
+end if; end $$;
 
 -- A truncated body that is only the beginning of the latest stored text adds nothing, so that text
 -- stays the latest. Otherwise the revision is appended, or found when it is already there.
@@ -179,11 +185,15 @@ create table if not exists channel_digests.digest_runs (
     check (window_start < window_end),
     unique (owner_id, trigger, idempotency_key, window_start, window_end)
 );
-create index if not exists digest_runs_owner_created_idx
-    on channel_digests.digest_runs (owner_id, created_at desc, run_id);
-create index if not exists digest_runs_open_idx
-    on channel_digests.digest_runs (updated_at)
-    where state in ('accepted', 'acquiring', 'waiting_recap');
+do $$ begin if to_regclass('channel_digests.digest_runs_owner_created_idx') is null then
+    create index digest_runs_owner_created_idx
+        on channel_digests.digest_runs (owner_id, created_at desc, run_id);
+end if; end $$;
+do $$ begin if to_regclass('channel_digests.digest_runs_open_idx') is null then
+    create index digest_runs_open_idx
+        on channel_digests.digest_runs (updated_at)
+        where state in ('accepted', 'acquiring', 'waiting_recap');
+end if; end $$;
 
 create or replace function channel_digests.normalized_window(
     scheduled boolean,
@@ -284,8 +294,10 @@ create table if not exists channel_digests.digest_manifest_sources (
     provider_message_id bigint not null,
     primary key (manifest_id, channel_id, provider_message_id)
 );
-create index if not exists digest_manifest_sources_message_idx
-    on channel_digests.digest_manifest_sources (channel_id, provider_message_id);
+do $$ begin if to_regclass('channel_digests.digest_manifest_sources_message_idx') is null then
+    create index digest_manifest_sources_message_idx
+        on channel_digests.digest_manifest_sources (channel_id, provider_message_id);
+end if; end $$;
 
 create table if not exists channel_digests.digest_results (
     result_id uuid primary key,
@@ -354,8 +366,10 @@ create table if not exists channel_digests.outbox (
         ))
 );
 
-create index if not exists outbox_unpublished_idx on channel_digests.outbox (position)
-    where published_at is null and undeliverable_at is null;
+do $$ begin if to_regclass('channel_digests.outbox_unpublished_idx') is null then
+    create index outbox_unpublished_idx on channel_digests.outbox (position)
+        where published_at is null and undeliverable_at is null;
+end if; end $$;
 
 create table if not exists channel_digests.inbox (
     consumer    text        not null,
