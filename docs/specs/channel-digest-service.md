@@ -48,7 +48,7 @@ Settings come from environment variables with the prefix `RATATOSKR__`. The key 
 | `SCHEDULE__ENABLED` (worker) | `true` | `true` or `false`; needs the owner |
 | `SCHEDULE__OUTPUT_LANGUAGE` (worker) | `ru` | `ru` or `en`; needs the owner |
 | `BUS__NKEY_SEED_PATH` (worker) | none | absolute path |
-| `NOTIFICATIONS__WEB_BASE_URL` (worker) | none | the `https` address of the web client, at most 256 bytes, without credentials, query and fragment |
+| `NOTIFICATIONS__WEB_BASE_URL` (worker) | none | the `https` address of the web client, at most 256 bytes, with an optional port and path, without credentials, query and fragment; a slash at the end is dropped |
 
 - Both roles need `DATABASE__URL` and `AUTH__SERVICE_SECRET`. The API also needs `KNOWLEDGE__BASE_URL`, `KNOWLEDGE__RESULT_READER_SERVICE_SECRET`, `KNOWLEDGE__CONNECT_TIMEOUT_MS` (1 to 10000), `KNOWLEDGE__REQUEST_TIMEOUT_MS` (1 to 30000, not below the connect timeout) and `KNOWLEDGE__MAX_RESPONSE_BYTES` (1 to 65536). The worker also needs `PROVIDER__API_ID`, `PROVIDER__API_HASH`, `PROVIDER__SESSION_FILE`, `PROVIDER__SESSION_KEY_FILE` and `BUS__ENDPOINT`.
 - `API__LISTEN_ADDRESS`, `OPERATOR__LISTEN_ADDRESS` and `KNOWLEDGE__BASE_URL` accept only loopback addresses.
@@ -181,7 +181,10 @@ No operation reports the end of a scheduled run to its owner, so this service ra
 
 - The link is `<NOTIFICATIONS__WEB_BASE_URL>/digests/<result id>`. Without the key the detail names the place in Ratatoskr instead.
 - A failure is told once for each owner and reason. `announced_failures` holds what the owner was told. The next scheduled run of the owner that brings a digest or finds nothing new removes these rows, so a later failure is told again. The row about the session goes only when a connection works. An on-demand run changes nothing here.
-- One run brings at most one notice. A repeated fact, a restart or a second worker brings no second one: the run ends only once, the ids of the notice come from the run, and the row of the reason admits one transaction.
+- The first active subscription after a time with none removes all rows of the owner, also the one about the session. So a failure from before that time silences nothing. The service has no erasure of an account; `announced_failures` and `unannounced_digests` hold their rows by `owner_id`.
+- A ready digest waits in `unannounced_digests` while another scheduled run of the owner is open. The run that ends last, however it ends, announces the newest digest and says how many are ready. So days without power bring one message: Platform asks for every digest that was due, one each second, and all runs are accepted before the first recap ends. When a run ends before the next request arrives, it brings a message of its own. The deadline of a run bounds the wait.
+- The classes are shared: `/settings notification analysis_ready off` in the bot also switches off the message about a ready digest, and `operation_failed off` the ones about failures. There is no switch for digests alone.
+- One run brings at most one notice. A repeated fact, a restart or a second worker brings no second one: the run ends only once, the ids of the notice come from the run, and the row of the reason admits one transaction, and the runs of one owner end one after the other under a lock.
 - An on-demand run brings no notice, because Platform tells its end to the user who started it.
 
 Tests: `tests/scheduled_notices.rs`.
@@ -339,7 +342,7 @@ Tests: `tests/privacy.rs`, `tests/retention_worker.rs`, `tests/manifest_retentio
 
 ## Schema
 
-The one current schema `channel_digests` holds the last answer of Telegram about the session, the failures that an owner was told, channels, subscriptions, post revisions, runs, manifests with their sources, results, leases, and the `outbox` and the `inbox` of `ratatoskr-service-runtime`. A terminal run never changes its state.
+The one current schema `channel_digests` holds the last answer of Telegram about the session, the failures that an owner was told, the ready digests that wait for their notice, channels, subscriptions, post revisions, runs, manifests with their sources, results, leases, and the `outbox` and the `inbox` of `ratatoskr-service-runtime`. A terminal run never changes its state.
 
 The API and the worker apply this schema at every start, one process at a time, and in one transaction. A repetition does not wait for transactions that write.
 

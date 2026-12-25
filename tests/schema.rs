@@ -34,6 +34,7 @@ async fn owned_schema_is_complete_idempotent_and_isolated() -> Result<(), Box<dy
             "post_revisions",
             "provider_status",
             "subscriptions",
+            "unannounced_digests",
         ]
     );
 

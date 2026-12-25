@@ -11,6 +11,7 @@ create table if not exists channel_digests.provider_status (
 
 -- Why the schedule of an owner fails, as far as the owner was told. A reason is told once: its row
 -- goes when a scheduled run of the owner ends well, or for `session_refused` when a session works.
+-- All rows of an owner go with the first active subscription after none.
 create table if not exists channel_digests.announced_failures (
     owner_id uuid not null,
     reason text not null check (reason in (
@@ -19,6 +20,15 @@ create table if not exists channel_digests.announced_failures (
     )),
     announced_at timestamptz not null default now(),
     primary key (owner_id, reason)
+);
+
+-- Scheduled digests that are ready while another scheduled run of the owner is open. The run that ends
+-- last announces the newest one and removes the rows. `detail` holds counts and the address only.
+create table if not exists channel_digests.unannounced_digests (
+    run_id uuid primary key,
+    owner_id uuid not null,
+    window_end timestamptz not null,
+    detail text not null
 );
 
 create table if not exists channel_digests.channels (
@@ -76,7 +86,15 @@ begin
     select s.* into existing_subscription
     from channel_digests.subscriptions s
     where s.owner_id = requested_owner_id and s.channel_id = selected_channel_id;
-    if found then
+    -- What an owner was told before a time without subscriptions is no news of the new schedule.
+    if requested_enabled and not exists (
+        select 1 from channel_digests.subscriptions s
+        where s.owner_id = requested_owner_id and s.enabled
+    ) then
+        delete from channel_digests.announced_failures f where f.owner_id = requested_owner_id;
+    end if;
+    -- `found` tells about the last statement, so the row itself is asked.
+    if existing_subscription.subscription_id is not null then
         if requested_enabled and not existing_subscription.enabled and (
             select count(*) from channel_digests.subscriptions s
             where s.owner_id = requested_owner_id and s.enabled

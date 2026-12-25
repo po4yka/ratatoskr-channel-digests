@@ -83,7 +83,8 @@ impl Case {
                       channel_digests.subscriptions, channel_digests.channels,
                       channel_digests.digest_runs, channel_digests.inbox, channel_digests.outbox,
                       channel_digests.leases, channel_digests.provider_status,
-                      channel_digests.announced_failures cascade",
+                      channel_digests.announced_failures,
+                      channel_digests.unannounced_digests cascade",
         )
         .execute(database.pool())
         .await?;
@@ -109,16 +110,21 @@ impl Case {
     }
 
     async fn run(&self, trigger: &str) -> Result<Uuid, sqlx::Error> {
+        self.run_until(trigger, "2026-08-29T10:00:00Z").await
+    }
+
+    async fn run_until(&self, trigger: &str, end: &str) -> Result<Uuid, sqlx::Error> {
         let run = Uuid::now_v7();
         sqlx::query_scalar(
             "select channel_digests.create_digest_run($1, $2, $3, $4, $5,
-                    '2026-08-28T10:00:00Z', '2026-08-29T10:00:00Z')",
+                    '2026-08-28T10:00:00Z', $6::timestamptz)",
         )
         .bind(run)
         .bind(self.owner)
         .bind(Uuid::now_v7())
         .bind(trigger)
         .bind(run.to_string())
+        .bind(end)
         .fetch_one(self.pool())
         .await
     }
@@ -200,13 +206,13 @@ impl Case {
     async fn overdue_run(&self) -> TestResult {
         let run = self.run("scheduled").await?;
         sqlx::query(
-            "update channel_digests.digest_runs set updated_at = now() - interval '1 hour' where run_id = $1",
+            "update channel_digests.digest_runs set updated_at = '2026-08-29T10:00:00Z' where run_id = $1",
         )
         .bind(run)
         .execute(self.pool())
         .await?;
         let reaper = Reaper::new(self.pool().clone(), Duration::from_mins(30));
-        assert_eq!(reaper.reap_once(jiff::Timestamp::now()).await?, 1);
+        assert_eq!(reaper.reap_once("2026-08-29T11:00:00Z".parse()?).await?, 1);
         Ok(())
     }
 
@@ -314,6 +320,123 @@ async fn a_partial_digest_says_so_and_needs_no_web_address() -> TestResult {
              Read it in Ratatoskr under Channel digests."
         )
     );
+    Ok(())
+}
+
+/// The host was off for some days, and Platform asks for each digest that was due meanwhile.
+async fn missed_runs(
+    case: &Case,
+    telegram: Telegram,
+) -> Result<[Uuid; 3], Box<dyn std::error::Error>> {
+    let runs = [
+        case.run_until("scheduled", "2026-08-29T10:00:00Z").await?,
+        case.run_until("scheduled", "2026-08-30T10:00:00Z").await?,
+        case.run_until("scheduled", "2026-08-31T10:00:00Z").await?,
+    ];
+    let executor = RunExecutor::new(case.pool().clone(), telegram);
+    for _ in runs {
+        assert!(executor.execute_one().await?);
+    }
+    Ok(runs)
+}
+
+#[tokio::test]
+async fn digests_that_were_missed_bring_one_message_with_the_newest() -> TestResult {
+    let case = Case::new().await?;
+    let [first, second, newest] = missed_runs(&case, Telegram::Posts(1)).await?;
+    let result = Uuid::now_v7();
+    for (run, result) in [(first, Uuid::now_v7()), (newest, result)] {
+        let fact = case.completion(run, result, (2, 0, 2)).await?;
+        case.coordinator()
+            .settle_completion(Uuid::now_v7(), &fact)
+            .await?;
+        assert_eq!(case.notices().await?, [], "one digest is still open");
+    }
+    let fact = case.completion(second, Uuid::now_v7(), (2, 0, 2)).await?;
+    case.coordinator()
+        .settle_completion(Uuid::now_v7(), &fact)
+        .await?;
+    let details: Vec<String> = case.notices().await?.into_iter().map(|row| row.2).collect();
+    assert_eq!(
+        details,
+        [format!(
+            "This is the newest of 3 digests that are ready now. It covers 2 posts from 2 channels. \
+             Read it: https://web.example.com/digests/{result}"
+        )]
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_held_digest_is_announced_when_the_last_run_brings_none() -> TestResult {
+    let case = Case::new().await?;
+    for other in [Telegram::Posts(0), Telegram::Silent] {
+        let run = case.execute("scheduled", Telegram::Posts(1)).await?;
+        sqlx::query("truncate channel_digests.post_revisions")
+            .execute(case.pool())
+            .await?;
+        case.run_until("scheduled", "2026-08-30T10:00:00Z").await?;
+        let fact = case.completion(run, Uuid::now_v7(), (2, 0, 2)).await?;
+        case.coordinator()
+            .settle_completion(Uuid::now_v7(), &fact)
+            .await?;
+        let before = case.titles().await?.len();
+        RunExecutor::new(case.pool().clone(), other)
+            .execute_one()
+            .await?;
+        let titles = case.titles().await?;
+        assert!(
+            titles
+                .iter()
+                .skip(before)
+                .any(|title| title == "Your channel digest is ready"),
+            "{titles:?}"
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn two_digests_that_end_at_the_same_time_bring_one_message() -> TestResult {
+    let case = Case::new().await?;
+    let [first, second, third] = missed_runs(&case, Telegram::Posts(1)).await?;
+    let mut facts = Vec::new();
+    for run in [first, second, third] {
+        facts.push(case.completion(run, Uuid::now_v7(), (2, 0, 2)).await?);
+    }
+    let coordinator = case.coordinator();
+    let ends = facts
+        .iter()
+        .map(|fact| coordinator.settle_completion(Uuid::now_v7(), fact));
+    for end in futures_util::future::join_all(ends).await {
+        end?;
+    }
+    assert_eq!(case.titles().await?, ["Your channel digest is ready"]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_first_subscription_after_none_forgets_the_failures() -> TestResult {
+    let case = Case::new().await?;
+    let subscriptions = SubscriptionRepository::new(case.pool().clone());
+    let set =
+        |channel, enabled| subscriptions.set(case.owner, channel, enabled, "2026-08-27T09:00:00Z");
+    case.overdue_run().await?;
+    set("notice_first", false).await?;
+    set("notice_first", true).await?;
+    case.overdue_run().await?;
+    assert_eq!(
+        case.titles().await?.len(),
+        1,
+        "one channel was always active"
+    );
+    set("notice_first", false).await?;
+    set("notice_second", false).await?;
+    // A run that was accepted before the end of the subscriptions still fails after it.
+    case.overdue_run().await?;
+    set("notice_second", true).await?;
+    case.overdue_run().await?;
+    assert_eq!(case.titles().await?, [FAILED, FAILED]);
     Ok(())
 }
 

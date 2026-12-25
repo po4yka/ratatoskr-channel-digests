@@ -344,9 +344,7 @@ impl DigestCoordinator {
             .enqueue(&mut transaction)
             .await?;
         }
-        if let Some(reason) = failure.reason() {
-            notices::run_failed(&mut transaction, (run_id, owner_id), reason).await?;
-        }
+        notices::run_failed(&mut transaction, (run_id, owner_id), failure.reason()).await?;
         transaction
             .commit()
             .await
@@ -603,9 +601,8 @@ impl DigestCoordinator {
             (failure_class, retryable),
         )
         .await?;
-        if let Some(reason) = recap_reason(fact.failure_code) {
-            notices::run_failed(&mut transaction, (run_id, owner_id), reason).await?;
-        }
+        let reason = recap_reason(fact.failure_code);
+        notices::run_failed(&mut transaction, (run_id, owner_id), reason).await?;
         transaction
             .commit()
             .await
