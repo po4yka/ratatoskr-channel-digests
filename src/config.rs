@@ -214,6 +214,9 @@ pub struct Config {
     pub schedule: Option<ScheduleConfig>,
     /// Present only for the worker role.
     pub retention: Option<RetentionConfig>,
+    /// Address of the web client, for the link in a notification. Without a slash at its end. Present
+    /// only for the worker role, and only when it is configured.
+    pub web_base_url: Option<String>,
     /// Present only for the API role.
     pub knowledge_result_reader: Option<KnowledgeResultReaderConfig>,
     service_secret: Secret,
@@ -289,6 +292,7 @@ struct Builder {
     schedule_enabled: Option<bool>,
     schedule_language: Option<OutputLanguage>,
     retention: RetentionConfig,
+    web_base_url: Option<String>,
     knowledge_base_url: Option<String>,
     knowledge_result_reader_service_secret: Option<Secret>,
     knowledge_connect_timeout_ms: Option<u64>,
@@ -320,6 +324,7 @@ impl Builder {
                 body_days: 30,
                 sweep_interval_seconds: 3_600,
             },
+            web_base_url: None,
             knowledge_base_url: None,
             knowledge_result_reader_service_secret: None,
             knowledge_connect_timeout_ms: None,
@@ -392,6 +397,9 @@ impl Builder {
             }
             "RATATOSKR__RETENTION__SWEEP_INTERVAL_SECONDS" if self.role == Role::Worker => {
                 self.retention.sweep_interval_seconds = parse_range(key, value, &60, &86_400)?;
+            }
+            "RATATOSKR__NOTIFICATIONS__WEB_BASE_URL" if self.role == Role::Worker => {
+                self.web_base_url = Some(web_base_url(key, value)?);
             }
             "RATATOSKR__KNOWLEDGE__BASE_URL" if self.role == Role::Api => {
                 self.knowledge_base_url = Some(loopback_http_base_url(key, value)?);
@@ -527,6 +535,7 @@ impl Builder {
             bus,
             schedule,
             retention: (self.role == Role::Worker).then_some(self.retention),
+            web_base_url: self.web_base_url,
             knowledge_result_reader,
             service_secret,
         })
@@ -649,6 +658,26 @@ fn loopback_http_base_url(key: &str, value: &str) -> Result<String, ConfigError>
         Ok(format!("http://{authority}"))
     } else {
         Err(ConfigError::new(key, "must be a loopback HTTP origin"))
+    }
+}
+
+/// The address of the web client, without a slash at its end. The bound keeps the text of a
+/// notification below the limit of its contract.
+fn web_base_url(key: &str, value: &str) -> Result<String, ConfigError> {
+    let refused = || ConfigError::new(key, "must be an https address of at most 256 bytes");
+    let url = reqwest::Url::parse(value).map_err(|_| refused())?;
+    let plain = url.scheme() == "https"
+        && url.has_host()
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.query().is_none()
+        && url.fragment().is_none();
+    // The parsed form, because the parser drops line breaks and escapes what a link cannot hold.
+    let address = url.as_str().trim_end_matches('/');
+    if plain && address.len() <= 256 {
+        Ok(address.to_owned())
+    } else {
+        Err(refused())
     }
 }
 

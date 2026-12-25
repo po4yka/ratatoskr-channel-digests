@@ -272,7 +272,9 @@ impl<P: PublicChannelProvider + Sync> RunExecutor<P> {
                 Err(AcquisitionError::Unavailable) => unanswered = true,
             }
         }
-        let failure = if unanswered {
+        let failure = if self.provider.session_refused() {
+            RunFailure::SessionRefused
+        } else if unanswered {
             RunFailure::ProviderUnavailable
         } else {
             RunFailure::ChannelsNotFound

@@ -9,6 +9,18 @@ create table if not exists channel_digests.provider_status (
     updated_at timestamptz not null default now()
 );
 
+-- Why the schedule of an owner fails, as far as the owner was told. A reason is told once: its row
+-- goes when a scheduled run of the owner ends well, or for `session_refused` when a session works.
+create table if not exists channel_digests.announced_failures (
+    owner_id uuid not null,
+    reason text not null check (reason in (
+        'session_refused', 'provider_unavailable', 'channels_not_found', 'manifest_invalid',
+        'deadline_exceeded', 'recap_unavailable', 'recap_failed'
+    )),
+    announced_at timestamptz not null default now(),
+    primary key (owner_id, reason)
+);
+
 create table if not exists channel_digests.channels (
     channel_id uuid primary key,
     username text not null unique check (username = lower(username)),

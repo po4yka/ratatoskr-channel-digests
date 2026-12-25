@@ -15,7 +15,7 @@ use ratatoskr_notification_contracts::NotificationRaised;
 use ratatoskr_operation_contracts::{OperationReported, PlatformScheduleRegistrationRequested};
 use uuid::Uuid;
 
-use crate::provider_status::NOTIFICATION_SUBJECT;
+use crate::notices::NOTIFICATION_SUBJECT;
 use crate::reports::REPORT_SUBJECT;
 
 /// Producer name carried by every envelope this service publishes.

@@ -86,6 +86,13 @@ At start the worker queues one `platform.schedule.registration_requested.v1` com
 - `RATATOSKR__SCHEDULE__OUTPUT_LANGUAGE` - `ru` or `en`, default `ru`: the recap language of every
   run an occurrence creates. It does not change the registration sent to Platform.
 
+The bot tells an owner when a scheduled digest is ready and, once for each reason, why none came; the
+[specification](specs/channel-digest-service.md#notices-about-scheduled-digests) lists the cases. Set
+`RATATOSKR__NOTIFICATIONS__WEB_BASE_URL` of the worker to the public `https` address of the web client,
+so that the message links to the digest. Without it the message names the place only.
+`select owner_id,reason,announced_at from channel_digests.announced_failures` shows which failures the
+owners know. Deleting a row makes the next failure of that kind a new message.
+
 Setting the cron, enabled or language key without an owner is a configuration error. The worker
 compares the configuration with the last registration in the outbox: an unchanged one queues nothing, a
 changed one registers again, and so does the return to an earlier one. The outbox keeps a published
@@ -224,7 +231,8 @@ the command quickly, because Telegram answers with a waiting time that grows.
 
 When Telegram refuses the session, the worker logs `provider_reauth_required`, its `/ready` answers
 `503` with the line `provider: reauth_required`, and each owner with an active subscription gets one
-notification. The worker does not try the session again and reads the files only at its start. First
+notification, also one who subscribes later, at their first failed scheduled run. The worker does not
+try the session again and reads the files only at its start. First
 find out why the session ended: the account owner can end it in the Telegram settings, and Telegram
 ends a session that two processes used at the same time. Then sign in again as above and restart the
 worker. Never paste a key, session, phone code, or raw provider error into logs or tickets.

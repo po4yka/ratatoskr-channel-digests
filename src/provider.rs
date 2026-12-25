@@ -97,6 +97,11 @@ pub trait PublicChannelProvider {
     ) -> impl Future<Output = Result<Option<PostText>, ProviderError>> + Send {
         std::future::ready(Ok(None))
     }
+
+    /// Whether Telegram refused the session in a call through this provider.
+    fn session_refused(&self) -> bool {
+        false
+    }
 }
 
 impl<P> PublicChannelProvider for &P
@@ -129,6 +134,10 @@ where
         message_id: i64,
     ) -> Result<Option<PostText>, ProviderError> {
         (*self).fetch_whole_text(channel, message_id).await
+    }
+
+    fn session_refused(&self) -> bool {
+        (*self).session_refused()
     }
 }
 

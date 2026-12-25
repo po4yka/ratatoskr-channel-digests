@@ -37,7 +37,7 @@ async fn a_restart_does_not_wait_for_a_transaction_that_writes() -> TestResult {
         )
         .fetch_all(database.pool())
         .await?;
-        assert_eq!(tables.len(), 11);
+        assert_eq!(tables.len(), 12);
 
         let mut waited = Vec::new();
         for table in tables {

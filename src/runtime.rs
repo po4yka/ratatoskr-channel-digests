@@ -160,7 +160,8 @@ async fn start_bus(
         .map_or(crate::config::DEFAULT_SCHEDULE_LANGUAGE, |schedule| {
             schedule.output_language
         });
-    let handler = WorkerMessageHandler::new(database.pool().clone(), language);
+    let handler = WorkerMessageHandler::new(database.pool().clone(), language)
+        .with_web_base_url(config.web_base_url.clone());
     crate::bus::start(tasks, &client, &handler).map_err(|_| crate::DatabaseError::Schema)?;
     Ok(())
 }
