@@ -171,8 +171,8 @@ No operation reports the end of a scheduled run to its owner, so this service ra
 
 | End of a scheduled run | Class | Notice |
 |---|---|---|
-| Knowledge completed the recap | `analysis_ready` | "Your channel digest is ready", with the number of posts and channels, a remark when the result is `partial`, and the link |
-| no post, and nothing is missing | none | none, because nothing is new |
+| Knowledge completed the recap | `analysis_ready` | "Your channel digest is ready", with the number of posts and channels, the day on which the window ends, a remark when the result is `partial`, and the link |
+| no post, and nothing is missing, also without an active subscription | none | none, because nothing is new |
 | `provider_unavailable`, `channels_not_found`, `manifest_invalid`, `deadline_exceeded` | `operation_failed` | "The scheduled channel digest failed", with the reason and what follows or what to do |
 | Knowledge got no answer: `provider_unavailable`, `provider_timeout`, `manifest_unavailable` | `operation_failed` | the same title; a service that is needed to write the text did not answer |
 | Knowledge refused with `cost_budget` | none here | Knowledge raises its own notification about the spending limit |
@@ -181,10 +181,10 @@ No operation reports the end of a scheduled run to its owner, so this service ra
 
 - The link is `<NOTIFICATIONS__WEB_BASE_URL>/digests/<result id>`. Without the key the detail names the place in Ratatoskr instead.
 - A failure is told once for each owner and reason. `announced_failures` holds what the owner was told. The next scheduled run of the owner that brings a digest or finds nothing new removes these rows, so a later failure is told again. The row about the session goes only when a connection works. An on-demand run changes nothing here.
-- The first active subscription after a time with none removes all rows of the owner, also the one about the session. So a failure from before that time silences nothing. The service has no erasure of an account; `announced_failures` and `unannounced_digests` hold their rows by `owner_id`.
-- A ready digest waits in `unannounced_digests` while another scheduled run of the owner is open. The run that ends last, however it ends, announces the newest digest and says how many are ready. So days without power bring one message: Platform asks for every digest that was due, one each second, and all runs are accepted before the first recap ends. When a run ends before the next request arrives, it brings a message of its own. The deadline of a run bounds the wait.
+- The first active subscription after a time with none removes all rows of the owner, also the one about the session. So a failure from before that time silences nothing. The service has no erasure of an account; `announced_failures` holds its rows by `owner_id`.
+- Each ready digest brings its own message. After days without power Platform asks for every digest that was due, so several messages can come together. The day in the detail, on which the window ends in UTC, tells them apart: "up to 29 August 2026". Failures of these days follow the rule above: once for each reason, until a run ends well.
 - The classes are shared: `/settings notification analysis_ready off` in the bot also switches off the message about a ready digest, and `operation_failed off` the ones about failures. There is no switch for digests alone.
-- One run brings at most one notice. A repeated fact, a restart or a second worker brings no second one: the run ends only once, the ids of the notice come from the run, and the row of the reason admits one transaction, and the runs of one owner end one after the other under a lock.
+- One run brings at most one notice. A repeated fact, a restart or a second worker brings no second one: the run ends only once, the ids of the notice come from the run, and the row of the reason admits one transaction.
 - An on-demand run brings no notice, because Platform tells its end to the user who started it.
 
 Tests: `tests/scheduled_notices.rs`.
@@ -342,7 +342,7 @@ Tests: `tests/privacy.rs`, `tests/retention_worker.rs`, `tests/manifest_retentio
 
 ## Schema
 
-The one current schema `channel_digests` holds the last answer of Telegram about the session, the failures that an owner was told, the ready digests that wait for their notice, channels, subscriptions, post revisions, runs, manifests with their sources, results, leases, and the `outbox` and the `inbox` of `ratatoskr-service-runtime`. A terminal run never changes its state.
+The one current schema `channel_digests` holds the last answer of Telegram about the session, the failures that an owner was told, channels, subscriptions, post revisions, runs, manifests with their sources, results, leases, and the `outbox` and the `inbox` of `ratatoskr-service-runtime`. A terminal run never changes its state.
 
 The API and the worker apply this schema at every start, one process at a time, and in one transaction. A repetition does not wait for transactions that write.
 

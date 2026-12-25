@@ -83,8 +83,7 @@ impl Case {
                       channel_digests.subscriptions, channel_digests.channels,
                       channel_digests.digest_runs, channel_digests.inbox, channel_digests.outbox,
                       channel_digests.leases, channel_digests.provider_status,
-                      channel_digests.announced_failures,
-                      channel_digests.unannounced_digests cascade",
+                      channel_digests.announced_failures cascade",
         )
         .execute(database.pool())
         .await?;
@@ -265,7 +264,7 @@ async fn a_ready_scheduled_digest_is_announced_once_with_its_link() -> TestResul
             "analysis_ready".to_owned(),
             "Your channel digest is ready".to_owned(),
             format!(
-                "It covers 4 posts from 2 channels. Read it: https://web.example.com/digests/{result}"
+                "It covers 4 posts from 2 channels, up to 29 August 2026. Read it: https://web.example.com/digests/{result}"
             ),
         )]
     );
@@ -316,7 +315,7 @@ async fn a_partial_digest_says_so_and_needs_no_web_address() -> TestResult {
     assert_eq!(
         notices.first().map(|notice| notice.2.as_str()),
         Some(
-            "It covers 1 post from 1 channel. Some posts of this period are missing. \
+            "It covers 1 post from 1 channel, up to 29 August 2026. Some posts of this period are missing. \
              Read it in Ratatoskr under Channel digests."
         )
     );
@@ -324,94 +323,51 @@ async fn a_partial_digest_says_so_and_needs_no_web_address() -> TestResult {
 }
 
 /// The host was off for some days, and Platform asks for each digest that was due meanwhile.
-async fn missed_runs(
-    case: &Case,
-    telegram: Telegram,
-) -> Result<[Uuid; 3], Box<dyn std::error::Error>> {
-    let runs = [
-        case.run_until("scheduled", "2026-08-29T10:00:00Z").await?,
-        case.run_until("scheduled", "2026-08-30T10:00:00Z").await?,
-        case.run_until("scheduled", "2026-08-31T10:00:00Z").await?,
-    ];
-    let executor = RunExecutor::new(case.pool().clone(), telegram);
-    for _ in runs {
-        assert!(executor.execute_one().await?);
-    }
-    Ok(runs)
-}
-
 #[tokio::test]
-async fn digests_that_were_missed_bring_one_message_with_the_newest() -> TestResult {
+async fn digests_that_were_missed_are_told_apart_by_their_day() -> TestResult {
     let case = Case::new().await?;
-    let [first, second, newest] = missed_runs(&case, Telegram::Posts(1)).await?;
-    let result = Uuid::now_v7();
-    for (run, result) in [(first, Uuid::now_v7()), (newest, result)] {
-        let fact = case.completion(run, result, (2, 0, 2)).await?;
-        case.coordinator()
-            .settle_completion(Uuid::now_v7(), &fact)
-            .await?;
-        assert_eq!(case.notices().await?, [], "one digest is still open");
-    }
-    let fact = case.completion(second, Uuid::now_v7(), (2, 0, 2)).await?;
-    case.coordinator()
-        .settle_completion(Uuid::now_v7(), &fact)
-        .await?;
-    let details: Vec<String> = case.notices().await?.into_iter().map(|row| row.2).collect();
-    assert_eq!(
-        details,
-        [format!(
-            "This is the newest of 3 digests that are ready now. It covers 2 posts from 2 channels. \
-             Read it: https://web.example.com/digests/{result}"
-        )]
-    );
-    Ok(())
-}
-
-#[tokio::test]
-async fn a_held_digest_is_announced_when_the_last_run_brings_none() -> TestResult {
-    let case = Case::new().await?;
-    for other in [Telegram::Posts(0), Telegram::Silent] {
-        let run = case.execute("scheduled", Telegram::Posts(1)).await?;
-        sqlx::query("truncate channel_digests.post_revisions")
-            .execute(case.pool())
-            .await?;
-        case.run_until("scheduled", "2026-08-30T10:00:00Z").await?;
-        let fact = case.completion(run, Uuid::now_v7(), (2, 0, 2)).await?;
-        case.coordinator()
-            .settle_completion(Uuid::now_v7(), &fact)
-            .await?;
-        let before = case.titles().await?.len();
-        RunExecutor::new(case.pool().clone(), other)
+    let mut links = Vec::new();
+    for (end, day) in [
+        ("2026-08-31T23:30:00Z", "31 August 2026"),
+        ("2026-09-01T00:30:00Z", "1 September 2026"),
+    ] {
+        let run = case.run_until("scheduled", end).await?;
+        RunExecutor::new(case.pool().clone(), Telegram::Posts(1))
             .execute_one()
             .await?;
-        let titles = case.titles().await?;
-        assert!(
-            titles
-                .iter()
-                .skip(before)
-                .any(|title| title == "Your channel digest is ready"),
-            "{titles:?}"
-        );
+        let result = Uuid::now_v7();
+        let fact = case.completion(run, result, (2, 0, 2)).await?;
+        // The day is the one in UTC, also when the session of the database has another zone.
+        sqlx::query("set time zone 'Pacific/Kiritimati'")
+            .execute(case.pool())
+            .await?;
+        case.coordinator()
+            .settle_completion(Uuid::now_v7(), &fact)
+            .await?;
+        links.push(format!(
+            "It covers 2 posts from 2 channels, up to {day}. \
+             Read it: https://web.example.com/digests/{result}"
+        ));
     }
+    let details: Vec<String> = case.notices().await?.into_iter().map(|row| row.2).collect();
+    assert_eq!(details, links);
     Ok(())
 }
 
 #[tokio::test]
-async fn two_digests_that_end_at_the_same_time_bring_one_message() -> TestResult {
+async fn a_run_without_a_channel_is_silent_and_forgets_the_failures() -> TestResult {
     let case = Case::new().await?;
-    let [first, second, third] = missed_runs(&case, Telegram::Posts(1)).await?;
-    let mut facts = Vec::new();
-    for run in [first, second, third] {
-        facts.push(case.completion(run, Uuid::now_v7(), (2, 0, 2)).await?);
+    case.overdue_run().await?;
+    let subscriptions = SubscriptionRepository::new(case.pool().clone());
+    for channel in ["notice_first", "notice_second"] {
+        subscriptions
+            .set(case.owner, channel, false, "2026-08-27T09:00:00Z")
+            .await?;
     }
-    let coordinator = case.coordinator();
-    let ends = facts
-        .iter()
-        .map(|fact| coordinator.settle_completion(Uuid::now_v7(), fact));
-    for end in futures_util::future::join_all(ends).await {
-        end?;
-    }
-    assert_eq!(case.titles().await?, ["Your channel digest is ready"]);
+    case.execute("scheduled", Telegram::Silent).await?;
+    assert_eq!(case.titles().await?, [FAILED]);
+    case.overdue_run().await?;
+    assert_eq!(case.titles().await?, [FAILED, FAILED]);
     Ok(())
 }
 

@@ -112,7 +112,7 @@ impl Reaper {
                 .enqueue(&mut transaction)
                 .await?;
             } else {
-                notices::run_failed(&mut transaction, (*run_id, *owner_id), Some(reason)).await?;
+                notices::run_failed(&mut transaction, (*run_id, *owner_id), reason).await?;
             }
         }
         transaction

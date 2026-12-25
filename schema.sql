@@ -22,15 +22,6 @@ create table if not exists channel_digests.announced_failures (
     primary key (owner_id, reason)
 );
 
--- Scheduled digests that are ready while another scheduled run of the owner is open. The run that ends
--- last announces the newest one and removes the rows. `detail` holds counts and the address only.
-create table if not exists channel_digests.unannounced_digests (
-    run_id uuid primary key,
-    owner_id uuid not null,
-    window_end timestamptz not null,
-    detail text not null
-);
-
 create table if not exists channel_digests.channels (
     channel_id uuid primary key,
     username text not null unique check (username = lower(username)),

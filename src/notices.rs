@@ -120,7 +120,8 @@ pub(crate) struct ReadyDigest<'a> {
 }
 
 impl ReadyDigest<'_> {
-    fn text(&self) -> String {
+    /// The detail of a digest whose period ends on `day`.
+    fn text(&self, day: &str) -> String {
         let plural = |count| if count == 1 { "" } else { "s" };
         let missing = if self.partial {
             " Some posts of this period are missing."
@@ -132,7 +133,7 @@ impl ReadyDigest<'_> {
             |web| format!(": {web}/digests/{}", self.result_id),
         );
         format!(
-            "It covers {} post{} from {} channel{}.{missing} Read it{place}",
+            "It covers {} post{} from {} channel{}, up to {day}.{missing} Read it{place}",
             self.posts,
             plural(self.posts),
             self.channels,
@@ -147,20 +148,26 @@ pub(crate) async fn digest_ready(
     (run_id, owner_id): (Uuid, Uuid),
     digest: ReadyDigest<'_>,
 ) -> Result<(), NoticeError> {
-    if !is_scheduled(connection, run_id).await? {
-        return Ok(());
-    }
-    lock_owner(connection, owner_id).await?;
-    forget_failures(connection, owner_id).await?;
-    sqlx::query(
-        "insert into channel_digests.unannounced_digests (run_id, owner_id, window_end, detail)
-         select run_id, owner_id, window_end, $2 from channel_digests.digest_runs where run_id = $1",
+    // Several digests can come together after an outage, and the day tells them apart.
+    let day: Option<String> = sqlx::query_scalar(
+        "select to_char(window_end at time zone 'UTC', 'FMDD FMMonth YYYY')
+           from channel_digests.digest_runs where run_id = $1 and trigger = 'scheduled'",
     )
     .bind(run_id)
-    .bind(digest.text())
-    .execute(&mut *connection)
+    .fetch_optional(&mut *connection)
     .await?;
-    announce_when_last(connection, (run_id, owner_id)).await
+    let Some(day) = day else {
+        return Ok(());
+    };
+    forget_failures(connection, owner_id).await?;
+    raise(
+        connection,
+        owner_id,
+        NotificationClass::AnalysisReady,
+        (READY_TITLE, digest.text(&day)),
+        Some(run_id),
+    )
+    .await
 }
 
 /// Forgets the failures of the schedule when a scheduled run found nothing new. That is no news.
@@ -168,85 +175,22 @@ pub(crate) async fn nothing_new(
     connection: &mut PgConnection,
     (run_id, owner_id): (Uuid, Uuid),
 ) -> Result<(), NoticeError> {
-    if !is_scheduled(connection, run_id).await? {
-        return Ok(());
+    if is_scheduled(connection, run_id).await? {
+        forget_failures(connection, owner_id).await?;
     }
-    lock_owner(connection, owner_id).await?;
-    forget_failures(connection, owner_id).await?;
-    announce_when_last(connection, (run_id, owner_id)).await
+    Ok(())
 }
 
 /// Tells the owner of a scheduled run that it failed, unless the owner knows the reason already.
-/// Without a `reason` another message tells the failure.
 pub(crate) async fn run_failed(
     connection: &mut PgConnection,
     (run_id, owner_id): (Uuid, Uuid),
-    reason: Option<Reason>,
+    reason: Reason,
 ) -> Result<(), NoticeError> {
     if !is_scheduled(connection, run_id).await? {
         return Ok(());
     }
-    lock_owner(connection, owner_id).await?;
-    if let Some(reason) = reason {
-        tell_once(connection, owner_id, reason, Some(run_id)).await?;
-    }
-    announce_when_last(connection, (run_id, owner_id)).await
-}
-
-/// Announces the newest digest that is ready when `run_id` was the last open scheduled run of its
-/// owner. After a time without power Platform asks for every digest that was due, and the owner gets
-/// one message for all of them.
-async fn announce_when_last(
-    connection: &mut PgConnection,
-    (run_id, owner_id): (Uuid, Uuid),
-) -> Result<(), NoticeError> {
-    let others_open: bool = sqlx::query_scalar(
-        "select exists (select 1 from channel_digests.digest_runs
-          where owner_id = $1 and trigger = 'scheduled' and run_id <> $2
-            and state not in ('completed', 'partial', 'failed'))",
-    )
-    .bind(owner_id)
-    .bind(run_id)
-    .fetch_one(&mut *connection)
-    .await?;
-    if others_open {
-        return Ok(());
-    }
-    let ready: Vec<(Uuid, String)> = sqlx::query_as(
-        "with ready as (
-             delete from channel_digests.unannounced_digests where owner_id = $1
-             returning run_id, window_end, detail
-         )
-         select run_id, detail from ready order by window_end desc, run_id desc",
-    )
-    .bind(owner_id)
-    .fetch_all(&mut *connection)
-    .await?;
-    let Some((newest, detail)) = ready.first() else {
-        return Ok(());
-    };
-    let detail = match ready.len() {
-        1 => detail.clone(),
-        count => format!("This is the newest of {count} digests that are ready now. {detail}"),
-    };
-    raise(
-        connection,
-        owner_id,
-        NotificationClass::AnalysisReady,
-        (READY_TITLE, detail),
-        Some(*newest),
-    )
-    .await
-}
-
-/// Lets the scheduled runs of one owner end one after the other, so that exactly one of them is the
-/// last. It is the lock of `channel_digests.set_subscription`.
-async fn lock_owner(connection: &mut PgConnection, owner_id: Uuid) -> Result<(), sqlx::Error> {
-    sqlx::query("select pg_advisory_xact_lock(hashtextextended($1::text, 0))")
-        .bind(owner_id)
-        .execute(connection)
-        .await?;
-    Ok(())
+    tell_once(connection, owner_id, reason, Some(run_id)).await
 }
 
 /// Raises the notification of `reason` when it is new for this owner.
