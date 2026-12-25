@@ -1,6 +1,13 @@
 # Data Model
 
 `schema.sql` is the only current schema definition; this development repository has no migrations.
+
+The API and the worker both apply the whole file at every start, in one transaction under one advisory lock, so two
+processes that start together do not collide and a failure leaves the database as it was. A repetition replaces the
+functions and creates a table or an index that is missing. It does not change an existing table: after such a change the
+database is created again. It does not wait for transactions that write, because each index looks into the catalogue
+before `create index`, which would lock its table against writers. Write a new index in the same way.
+
 The `channel_digests` schema owns:
 
 - `provider_status`, one row with the last answer of Telegram about the session (`ready` or

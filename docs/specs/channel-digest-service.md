@@ -319,4 +319,6 @@ Tests: `tests/privacy.rs`, `tests/retention_worker.rs`, `tests/manifest_retentio
 
 The one current schema `channel_digests` holds the last answer of Telegram about the session, channels, subscriptions, post revisions, runs, manifests with their sources, results, leases, and the `outbox` and the `inbox` of `ratatoskr-service-runtime`. A terminal run never changes its state.
 
-Tests: `tests/schema.rs`.
+The API and the worker apply this schema at every start, one process at a time, and in one transaction. A repetition does not wait for transactions that write.
+
+Tests: `tests/schema.rs`, `tests/schema_application.rs`.
