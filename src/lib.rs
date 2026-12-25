@@ -18,6 +18,7 @@ mod login;
 mod maintenance;
 mod manifest;
 mod messaging;
+mod notices;
 mod outbox_gauge;
 mod provider;
 mod provider_status;

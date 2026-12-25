@@ -598,3 +598,57 @@ fn a_limit_without_an_effect_is_refused() {
         }
     }
 }
+
+#[test]
+fn the_web_address_is_optional_https_and_worker_only() -> Result<(), Box<dyn std::error::Error>> {
+    const WEB: &str = "RATATOSKR__NOTIFICATIONS__WEB_BASE_URL";
+    let worker = |value: &str| {
+        Config::from_environment(
+            Role::Worker,
+            worker_entries().into_iter().chain([(WEB, value)]),
+        )
+    };
+
+    let default = Config::from_environment(Role::Worker, worker_entries())?;
+    assert_eq!(default.web_base_url, None);
+    for (value, stored) in [
+        ("https://web.example.com", "https://web.example.com"),
+        ("https://web.example.com/", "https://web.example.com"),
+        (
+            "https://web.example.com:8443/app/",
+            "https://web.example.com:8443/app",
+        ),
+    ] {
+        assert_eq!(worker(value)?.web_base_url.as_deref(), Some(stored));
+    }
+
+    let long = format!("https://web.example.com/{}", "a".repeat(256));
+    for value in [
+        "",
+        "web.example.com",
+        "http://web.example.com",
+        "https://user:LEAKME@web.example.com",
+        "https://web.example.com/?token=LEAKME",
+        "https://web.example.com/#LEAKME",
+        &long,
+    ] {
+        let diagnostic = worker(value)
+            .expect_err("an address that is no plain https address must fail")
+            .to_string();
+        assert!(diagnostic.contains(WEB), "{diagnostic}");
+        assert!(!diagnostic.contains("LEAKME"), "{diagnostic}");
+        assert!(!diagnostic.contains("not recognized"), "{diagnostic}");
+    }
+
+    let refused = Config::from_environment(
+        Role::Api,
+        base()
+            .into_iter()
+            .chain(reader_entries())
+            .chain([(WEB, "https://web.example.com")]),
+    )
+    .expect_err("the API sends no notification")
+    .to_string();
+    assert!(refused.contains("is not recognized for this role"));
+    Ok(())
+}

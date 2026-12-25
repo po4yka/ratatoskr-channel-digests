@@ -50,6 +50,7 @@ const REFUSED: Disposition = Disposition::Reject("invalid_message");
 pub struct WorkerMessageHandler {
     pool: sqlx::PgPool,
     schedule_language: OutputLanguage,
+    web_base_url: Option<String>,
 }
 
 impl WorkerMessageHandler {
@@ -61,7 +62,15 @@ impl WorkerMessageHandler {
         Self {
             pool,
             schedule_language,
+            web_base_url: None,
         }
+    }
+
+    /// Names the address of the web client, for the link to a digest in its notification.
+    #[must_use]
+    pub fn with_web_base_url(mut self, web_base_url: Option<String>) -> Self {
+        self.web_base_url = web_base_url;
+        self
     }
 
     /// Validates and applies one exact transport subject and envelope.
@@ -195,7 +204,8 @@ impl WorkerMessageHandler {
         if envelope.producer.as_str() != KNOWLEDGE_PRODUCER {
             return REFUSED;
         }
-        let coordinator = DigestCoordinator::new(self.pool.clone());
+        let coordinator =
+            DigestCoordinator::new(self.pool.clone()).with_web_base_url(self.web_base_url.clone());
         let result = match subject {
             COMPLETED_SUBJECT => {
                 if envelope.event_type.to_wire() != KnowledgeChannelDigestRecapCompleted::EVENT_TYPE

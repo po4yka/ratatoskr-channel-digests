@@ -29,6 +29,9 @@ RATATOSKR__SCHEDULE__CRON=0 6 * * *
 RATATOSKR__SCHEDULE__ENABLED=true
 # Language of the recap of every scheduled run: ru or en.
 RATATOSKR__SCHEDULE__OUTPUT_LANGUAGE=ru
+# Public https address of the web client. The message about a finished scheduled digest links to the digest
+# there. Without this key the message names the place in Ratatoskr instead.
+#RATATOSKR__NOTIFICATIONS__WEB_BASE_URL=https://web.example.com
 # A run that has not finished this many seconds after its last update is failed and its Platform
 # operation is reported as failed (60 to 86400).
 RATATOSKR__LIMITS__RUN_DEADLINE_SECONDS=1800

@@ -112,7 +112,7 @@ impl ProviderSupervisor {
                     if executor.execute_one().await.is_err() {
                         tracing::warn!(class = "run_execution_unavailable");
                     }
-                    if provider.is_refused() {
+                    if provider.session_refused() {
                         return;
                     }
                 }
@@ -143,13 +143,9 @@ impl<P> SessionWatch<P> {
         }
     }
 
-    fn is_refused(&self) -> bool {
-        self.refused.load(Ordering::Acquire)
-    }
-
     /// Refuses a call before it is made when the session is already refused.
     fn admit(&self) -> Result<(), ProviderError> {
-        if self.is_refused() {
+        if self.refused.load(Ordering::Acquire) {
             Err(ProviderError::ReauthorizationRequired)
         } else {
             Ok(())
@@ -196,6 +192,10 @@ impl<P: PublicChannelProvider + Sync> PublicChannelProvider for SessionWatch<P> 
     ) -> Result<Option<crate::PostText>, ProviderError> {
         self.admit()?;
         self.observe(self.provider.fetch_whole_text(channel, message_id).await)
+    }
+
+    fn session_refused(&self) -> bool {
+        self.refused.load(Ordering::Acquire)
     }
 }
 

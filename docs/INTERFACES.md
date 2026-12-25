@@ -138,8 +138,10 @@ the durable outbox identity:
 - `evt.platform.operation.reported.v1`, an `EventEnvelope` carrying an `OperationReported` with
   correlation `operation:<uuid>` and tenant `user:<owner>`;
 - `evt.platform.notification.raised.v1`, an `EventEnvelope` carrying a `NotificationRaised` of the
-  class `operation_failed` with aggregate `notification:<uuid>`, correlation `event:<event id>` and
-  tenant `user:<owner>`, raised once when Telegram refuses the session;
+  class `analysis_ready` or `operation_failed` with aggregate `notification:<uuid>`, correlation
+  `event:<event id>` and tenant `user:<owner>`, without `operation_ref` and `analysis_ref`. It is raised
+  once when Telegram refuses the session, when a scheduled digest is ready, and once for each new reason
+  why a scheduled run fails;
 - `cmd.platform.schedule.registration_requested.v1`, the one command that registers this service's
   `daily-digest` schedule with Platform. Its producer equals `payload.service_name`.
 
@@ -185,7 +187,8 @@ id keeps an already queued report from being duplicated. A scheduled run fails
 without a report. A Knowledge completion or failure that arrives for such a run changes no state and
 queues no report.
 
-Scheduled digest runs are owned by no Platform operation and report nothing. A schedule occurrence
+Scheduled digest runs are owned by no Platform operation and report nothing; the
+[notices](specs/channel-digest-service.md#notices-about-scheduled-digests) tell their owner how they end. A schedule occurrence
 takes its operation from the envelope `correlation_id` and its owner from the envelope `tenant_id`;
 an occurrence missing either is terminated.
 

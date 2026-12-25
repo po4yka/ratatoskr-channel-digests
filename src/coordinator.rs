@@ -8,6 +8,7 @@ use crate::bus::{
 };
 use crate::envelopes::OutboxRow;
 use crate::messaging::{self, Delivery, EnqueueError, ReceivedAs};
+use crate::notices::{self, NoticeError, ReadyDigest, Reason};
 use crate::reports::{self, OperationReportRow, ReportError};
 use crate::{CanonicalManifest, IntakeOutcome};
 use ratatoskr_channel_digest_contracts::{
@@ -42,11 +43,23 @@ impl From<ReportError> for CoordinatorError {
     }
 }
 
+impl From<NoticeError> for CoordinatorError {
+    fn from(error: NoticeError) -> Self {
+        match error {
+            NoticeError::Invalid => Self::Invalid,
+            NoticeError::Storage(_) => Self::Storage,
+        }
+    }
+}
+
 /// Closed reason a run ends without a recap.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RunFailure {
     /// Posts are missing because a channel gave no answer or was read only in part.
     ProviderUnavailable,
+    /// The same, because Telegram refused the session. The next connection decides whether the
+    /// session is over, and then its own notification says so.
+    SessionRefused,
     /// Posts are missing only because Telegram has no public channel with a subscribed name.
     ChannelsNotFound,
     /// The selected sources cannot form a valid manifest.
@@ -56,7 +69,7 @@ pub(crate) enum RunFailure {
 impl RunFailure {
     fn class(self) -> &'static str {
         match self {
-            Self::ProviderUnavailable => "provider_unavailable",
+            Self::ProviderUnavailable | Self::SessionRefused => "provider_unavailable",
             Self::ChannelsNotFound => "channels_not_found",
             Self::ManifestInvalid => "manifest_invalid",
         }
@@ -64,14 +77,18 @@ impl RunFailure {
 
     fn stage(self) -> &'static str {
         match self {
-            Self::ProviderUnavailable | Self::ChannelsNotFound => "acquiring",
+            Self::ProviderUnavailable | Self::SessionRefused | Self::ChannelsNotFound => {
+                "acquiring"
+            }
             Self::ManifestInvalid => "manifest",
         }
     }
 
     fn code(self) -> &'static str {
         match self {
-            Self::ProviderUnavailable => "channel_digest.provider_unavailable",
+            Self::ProviderUnavailable | Self::SessionRefused => {
+                "channel_digest.provider_unavailable"
+            }
             Self::ChannelsNotFound => "channel_digest.channels_not_found",
             Self::ManifestInvalid => "channel_digest.manifest_invalid",
         }
@@ -79,7 +96,9 @@ impl RunFailure {
 
     fn message(self) -> &'static str {
         match self {
-            Self::ProviderUnavailable => "The channel posts could not be read from Telegram.",
+            Self::ProviderUnavailable | Self::SessionRefused => {
+                "The channel posts could not be read from Telegram."
+            }
             Self::ChannelsNotFound => {
                 "No post was found, and Telegram has no public channel for one or more subscribed names."
             }
@@ -88,7 +107,17 @@ impl RunFailure {
     }
 
     fn retryable(self) -> bool {
-        matches!(self, Self::ProviderUnavailable)
+        matches!(self, Self::ProviderUnavailable | Self::SessionRefused)
+    }
+
+    /// What the owner of a scheduled run is told, when it is told here.
+    fn reason(self) -> Option<Reason> {
+        match self {
+            Self::SessionRefused => None,
+            Self::ProviderUnavailable => Some(Reason::ProviderUnavailable),
+            Self::ChannelsNotFound => Some(Reason::ChannelsNotFound),
+            Self::ManifestInvalid => Some(Reason::ManifestInvalid),
+        }
     }
 }
 
@@ -115,13 +144,24 @@ pub struct OccurrenceRequest<'a> {
 #[derive(Debug, Clone)]
 pub struct DigestCoordinator {
     pool: sqlx::PgPool,
+    web_base_url: Option<String>,
 }
 
 impl DigestCoordinator {
     /// Creates a coordinator over the owned pool.
     #[must_use]
     pub fn new(pool: sqlx::PgPool) -> Self {
-        Self { pool }
+        Self {
+            pool,
+            web_base_url: None,
+        }
+    }
+
+    /// Names the address of the web client, for the link to a digest in its notification.
+    #[must_use]
+    pub fn with_web_base_url(mut self, web_base_url: Option<String>) -> Self {
+        self.web_base_url = web_base_url;
+        self
     }
 
     /// Commits one immutable manifest and exactly one body-free recap request.
@@ -257,6 +297,7 @@ impl DigestCoordinator {
             .enqueue(&mut transaction)
             .await?;
         }
+        notices::nothing_new(&mut transaction, (run_id, owner_id)).await?;
         transaction
             .commit()
             .await
@@ -302,6 +343,9 @@ impl DigestCoordinator {
             .with_error(failure.code(), failure.message(), failure.retryable())?
             .enqueue(&mut transaction)
             .await?;
+        }
+        if let Some(reason) = failure.reason() {
+            notices::run_failed(&mut transaction, (run_id, owner_id), reason).await?;
         }
         transaction
             .commit()
@@ -451,6 +495,18 @@ impl DigestCoordinator {
             (fact.coverage.omitted_count, incomplete),
         )
         .await?;
+        notices::digest_ready(
+            &mut transaction,
+            (run_id, owner_id),
+            ReadyDigest {
+                result_id,
+                posts: fact.coverage.included_count,
+                channels: fact.coverage.channel_count.get(),
+                partial: outcome == "partial",
+                web_base_url: self.web_base_url.as_deref(),
+            },
+        )
+        .await?;
         transaction
             .commit()
             .await
@@ -547,6 +603,9 @@ impl DigestCoordinator {
             (failure_class, retryable),
         )
         .await?;
+        if let Some(reason) = recap_reason(fact.failure_code) {
+            notices::run_failed(&mut transaction, (run_id, owner_id), reason).await?;
+        }
         transaction
             .commit()
             .await
@@ -682,6 +741,22 @@ fn classify_failure(code: ChannelDigestRecapFailureCode) -> (&'static str, bool)
         ChannelDigestRecapFailureCode::InvalidOutput => ("invalid_output", false),
         ChannelDigestRecapFailureCode::CostBudget => ("cost_budget", false),
         ChannelDigestRecapFailureCode::Cancelled => ("cancelled", false),
+    }
+}
+
+/// What the owner of a scheduled run is told about a failure of Knowledge. A spending limit is not told
+/// here, because Knowledge raises its own notification for it.
+fn recap_reason(code: ChannelDigestRecapFailureCode) -> Option<Reason> {
+    match code {
+        ChannelDigestRecapFailureCode::CostBudget => None,
+        ChannelDigestRecapFailureCode::ManifestUnavailable
+        | ChannelDigestRecapFailureCode::ProviderUnavailable
+        | ChannelDigestRecapFailureCode::ProviderTimeout => Some(Reason::RecapUnavailable),
+        ChannelDigestRecapFailureCode::ManifestIntegrity
+        | ChannelDigestRecapFailureCode::UnsupportedLanguage
+        | ChannelDigestRecapFailureCode::ContextBudget
+        | ChannelDigestRecapFailureCode::InvalidOutput
+        | ChannelDigestRecapFailureCode::Cancelled => Some(Reason::RecapFailed),
     }
 }
 

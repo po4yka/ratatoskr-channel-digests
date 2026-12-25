@@ -10,6 +10,8 @@ use std::time::Duration;
 use ratatoskr_operation_contracts::OperationStatus;
 use uuid::Uuid;
 
+use crate::notices::{self, NoticeError, Reason};
+use crate::provider_status;
 use crate::reports::{OperationReportRow, ReportError};
 
 /// Stored class of a run the reaper failed.
@@ -33,6 +35,12 @@ impl From<ReportError> for ReaperError {
     }
 }
 
+impl From<NoticeError> for ReaperError {
+    fn from(_: NoticeError) -> Self {
+        Self::Storage
+    }
+}
+
 /// Fails runs that outlived their deadline and reports the owning operations.
 #[derive(Debug, Clone)]
 pub struct Reaper {
@@ -51,14 +59,15 @@ impl Reaper {
     ///
     /// An on-demand run queues one retryable `failed` report in the same transaction; the outbox
     /// key `operation:<id>:failed` keeps a report that is already queued from being duplicated.
-    /// A scheduled run owns no Platform operation and fails without a report.
+    /// A scheduled run owns no Platform operation and fails without a report, and its owner is
+    /// notified. While Telegram refuses the session, the owner is told that instead.
     ///
     /// # Errors
     ///
     /// Returns a safe storage class.
     pub async fn reap_once(&self, now: jiff::Timestamp) -> Result<usize, ReaperError> {
         let mut transaction = self.pool.begin().await.map_err(|_| ReaperError::Storage)?;
-        let reaped: Vec<(Uuid, Uuid, String)> = sqlx::query_as(
+        let mut reaped: Vec<(Uuid, Uuid, Uuid, String)> = sqlx::query_as(
             "update channel_digests.digest_runs set state = 'failed', safe_failure_class = $1, updated_at = now()
              where run_id in (
                  select run_id from channel_digests.digest_runs
@@ -68,7 +77,7 @@ impl Reaper {
                  limit $4
                  for update skip locked
              )
-             returning owner_id, operation_id, trigger",
+             returning owner_id, run_id, operation_id, trigger",
         )
         .bind(FAILURE_CLASS)
         .bind(now.to_string())
@@ -77,7 +86,17 @@ impl Reaper {
         .fetch_all(&mut *transaction)
         .await
         .map_err(|_| ReaperError::Storage)?;
-        for (owner_id, operation_id, trigger) in &reaped {
+        // Two passes that notify the same owners take the rows of the owners in the same order.
+        reaped.sort();
+        let session_refused = provider_status::is_refused(&mut transaction)
+            .await
+            .map_err(|_| ReaperError::Storage)?;
+        let reason = if session_refused {
+            Reason::SessionRefused
+        } else {
+            Reason::DeadlineExceeded
+        };
+        for (owner_id, run_id, operation_id, trigger) in &reaped {
             if trigger == "on_demand" {
                 OperationReportRow::new(
                     *operation_id,
@@ -92,6 +111,8 @@ impl Reaper {
                 )?
                 .enqueue(&mut transaction)
                 .await?;
+            } else {
+                notices::run_failed(&mut transaction, (*run_id, *owner_id), reason).await?;
             }
         }
         transaction

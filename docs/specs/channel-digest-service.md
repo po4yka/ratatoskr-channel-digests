@@ -48,6 +48,7 @@ Settings come from environment variables with the prefix `RATATOSKR__`. The key 
 | `SCHEDULE__ENABLED` (worker) | `true` | `true` or `false`; needs the owner |
 | `SCHEDULE__OUTPUT_LANGUAGE` (worker) | `ru` | `ru` or `en`; needs the owner |
 | `BUS__NKEY_SEED_PATH` (worker) | none | absolute path |
+| `NOTIFICATIONS__WEB_BASE_URL` (worker) | none | the `https` address of the web client, at most 256 bytes, with an optional port and path, without credentials, query and fragment; a slash at the end is dropped |
 
 - Both roles need `DATABASE__URL` and `AUTH__SERVICE_SECRET`. The API also needs `KNOWLEDGE__BASE_URL`, `KNOWLEDGE__RESULT_READER_SERVICE_SECRET`, `KNOWLEDGE__CONNECT_TIMEOUT_MS` (1 to 10000), `KNOWLEDGE__REQUEST_TIMEOUT_MS` (1 to 30000, not below the connect timeout) and `KNOWLEDGE__MAX_RESPONSE_BYTES` (1 to 65536). The worker also needs `PROVIDER__API_ID`, `PROVIDER__API_HASH`, `PROVIDER__SESSION_FILE`, `PROVIDER__SESSION_KEY_FILE` and `BUS__ENDPOINT`.
 - `API__LISTEN_ADDRESS`, `OPERATOR__LISTEN_ADDRESS` and `KNOWLEDGE__BASE_URL` accept only loopback addresses.
@@ -92,7 +93,7 @@ The worker keeps one connection and reads runs on it once a second. `/ready` of 
 | Telegram refuses the session | none until the worker starts again | `provider: reauth_required` | ERROR `provider_reauth_required`, once |
 
 - A refused session is an answer with the code 401, the error `AUTH_KEY_DUPLICATED`, or a decrypted session that the worker cannot decode.
-- When a call of a run gets such an answer, the worker sends no other call on that connection. It connects once more after 1 second, and the answer to that connection decides. The run ends as with unavailable channels.
+- When a call of a run gets such an answer, the worker sends no other call on that connection. It connects once more after 1 second, and the answer to that connection decides. The run ends as with unavailable channels, and a scheduled one brings no [notice](#notices-about-scheduled-digests): when the new connection is refused too, the notification about the session follows, and when it is accepted, nobody is told about that one run.
 - A session that ends while no run needs Telegram is noticed at the next run or restart. The worker does not ask in between.
 - While the session is refused, runs stay `accepted` until the deadline. A run that still waits is executed after a restart with a working session.
 - The worker takes up a new session only at its start.
@@ -102,11 +103,11 @@ Tests: `tests/provider_session.rs`, `services/worker/tests/boot.rs`.
 ### Notification
 
 - The first refusal after a working session stores `reauth_required` in `provider_status` and queues the notifications in the same transaction. A restart, a further refusal or a network failure in between queues no other one. When a connection works, `ready` is stored, and the next refusal notifies again.
-- The recipient is each owner with an active subscription: one notification each, also when several owners subscribe to one channel. All of them get the same text, although only the person who runs the worker can replace the session. Without an active subscription the state is stored and nobody is notified, also not later.
+- The recipient is each owner with an active subscription: one notification each, also when several owners subscribe to one channel. All of them get the same text, although only the person who runs the worker can replace the session. Without an active subscription the state is stored and nobody is notified. An owner who subscribes while the session is refused gets the same notification when their first scheduled run fails at its deadline.
 - It is a `platform.notification.raised.v1` of the class `operation_failed` without an operation. The text says that no new digest is made and what to do: create a new session, replace the two session files and restart the worker.
-- A scheduled run that fails for this reason adds no message. An on-demand run reports its failure as always, and Platform notifies the user who started it.
+- A scheduled run that fails while the session is refused adds no other message. An on-demand run reports its failure as always, and Platform notifies the user who started it.
 
-Tests: `tests/provider_session.rs`, `src/envelopes.rs`.
+Tests: `tests/provider_session.rs`, `tests/scheduled_notices.rs`, `src/envelopes.rs`.
 
 ## Subscriptions
 
@@ -160,13 +161,37 @@ Tests: `tests/runs.rs`, `tests/schedule.rs`, `tests/executor.rs`.
 
 ### Deadline
 
-Every 30 seconds the worker fails each run in `accepted`, `acquiring` or `waiting_recap` whose last update is older than `RATATOSKR__LIMITS__RUN_DEADLINE_SECONDS`. This works also while the provider or the bus is down. The run gets the class `deadline_exceeded`. An on-demand run queues exactly one `failed` report with `channel_digest.run_deadline_exceeded`, retryable, in the same transaction. A later fact from Knowledge changes nothing and queues no report.
+Every 30 seconds the worker fails each run in `accepted`, `acquiring` or `waiting_recap` whose last update is older than `RATATOSKR__LIMITS__RUN_DEADLINE_SECONDS`. This works also while the provider or the bus is down. The run gets the class `deadline_exceeded`. An on-demand run queues exactly one `failed` report with `channel_digest.run_deadline_exceeded`, retryable, in the same transaction. A scheduled run queues no report, and its owner gets a [notice](#notices-about-scheduled-digests). A later fact from Knowledge changes nothing and queues no report.
 
 Tests: `tests/run_deadline.rs`.
 
+### Notices about scheduled digests
+
+No operation reports the end of a scheduled run to its owner, so this service raises a `platform.notification.raised.v1` for it. The notice is queued in the transaction that ends the run, names neither an operation nor an analysis, and carries no channel name and no post text. Telegram shows its title and its detail. Preferences and quiet hours of the owner apply there.
+
+| End of a scheduled run | Class | Notice |
+|---|---|---|
+| Knowledge completed the recap | `analysis_ready` | "Your channel digest is ready", with the number of posts and channels, the day on which the window ends, a remark when the result is `partial`, and the link |
+| no post, and nothing is missing, also without an active subscription | none | none, because nothing is new |
+| `provider_unavailable`, `channels_not_found`, `manifest_invalid`, `deadline_exceeded` | `operation_failed` | "The scheduled channel digest failed", with the reason and what follows or what to do |
+| Knowledge got no answer: `provider_unavailable`, `provider_timeout`, `manifest_unavailable` | `operation_failed` | the same title; a service that is needed to write the text did not answer |
+| Knowledge refused with `cost_budget` | none here | Knowledge raises its own notification about the spending limit |
+| Knowledge failed for another reason | `operation_failed` | the same title; no valid text could be made |
+| the session is refused | `operation_failed` | the notification about the [session](#notification), once |
+
+- The link is `<NOTIFICATIONS__WEB_BASE_URL>/digests/<result id>`. Without the key the detail names the place in Ratatoskr instead.
+- A failure is told once for each owner and reason. `announced_failures` holds what the owner was told. The next scheduled run of the owner that brings a digest or finds nothing new removes these rows, so a later failure is told again. The row about the session goes only when a connection works. An on-demand run changes nothing here.
+- The first active subscription after a time with none removes all rows of the owner, also the one about the session. So a failure from before that time silences nothing. The service has no erasure of an account; `announced_failures` holds its rows by `owner_id`.
+- Each ready digest brings its own message. After days without power Platform asks for every digest that was due, so several messages can come together. The day in the detail, on which the window ends in UTC, tells them apart: "up to 29 August 2026". Failures of these days follow the rule above: once for each reason, until a run ends well.
+- The classes are shared: `/settings notification analysis_ready off` in the bot also switches off the message about a ready digest, and `operation_failed off` the ones about failures. There is no switch for digests alone.
+- One run brings at most one notice. A repeated fact, a restart or a second worker brings no second one: the run ends only once, the ids of the notice come from the run, and the row of the reason admits one transaction.
+- An on-demand run brings no notice, because Platform tells its end to the user who started it.
+
+Tests: `tests/scheduled_notices.rs`.
+
 ### Schedule registration
 
-At start the worker queues one registration for the configured owner, cron and enablement. When the last registration in the outbox is the same, it queues nothing. The outbox keeps a published message for 7 days, so a later start sends the same registration again, and Platform changes nothing. Without an owner nothing is registered. The service never sends a Telegram message itself.
+At start the worker queues one registration for the configured owner, cron and enablement. When the last registration in the outbox is the same, it queues nothing. The outbox keeps a published message for 7 days, so a later start sends the same registration again, and Platform changes nothing. Without an owner nothing is registered. The service never sends a Telegram message itself; it only raises [notices](#notices-about-scheduled-digests).
 
 Tests: `tests/registration.rs`.
 
@@ -267,7 +292,7 @@ Tests: `tests/operation_reports.rs`, `tests/incomplete_acquisition.rs`, `tests/c
 
 ## Bus
 
-- Messages are contract `CommandEnvelope` and `EventEnvelope` values with the operation as correlation and the owner as tenant. A schedule registration has its own command as correlation, and a notification its own event. The outbox stores the whole envelope, and its id is the `Nats-Msg-Id`, so a repeated publication is identical. The id of a recap request comes from its run, and the id of an operation report from the operation and the status, so neither is queued twice.
+- Messages are contract `CommandEnvelope` and `EventEnvelope` values with the operation as correlation and the owner as tenant. A schedule registration has its own command as correlation, and a notification its own event. The outbox stores the whole envelope, and its id is the `Nats-Msg-Id`, so a repeated publication is identical. The id of a recap request comes from its run, the id of an operation report from the operation and the status, and the id of a notice about a scheduled run from the run, so none is queued twice.
 - The worker connects with the seed named by `RATATOSKR__BUS__NKEY_SEED_PATH` when it is set. Its inbox prefix is `_INBOX_channel_digests`, and `deploy/nats/identity.conf` lets this identity subscribe to exactly `_INBOX_channel_digests.>`.
 - It uses five durable pull consumers, one of them for schedule occurrences. It checks them and never creates them. The worker is unready while one is absent or different. Each durable gives one message at a time, and the five are read side by side.
 - A row that the broker does not acknowledge waits with a growing delay of up to 300 seconds and does not hold back the others. It is never given up, except a message that is larger than the broker accepts. `channel_digests_outbox_undeliverable` on `/metrics` counts those, and an operator must repair them.
@@ -280,7 +305,7 @@ Tests: `services/worker/tests/authorized_bus.rs`, `services/worker/tests/boot.rs
 - A foreign and a missing item give the same `404`. Every answer carries `Cache-Control: no-store`. No answer holds a provider credential, a raw error or unrelated post text.
 - Subscriptions and results use the contract view types. A list shows only the items of the caller, newest first, and a result list has no recap text.
 - Every result, in the list and alone, names the `window`, the `output_language` and the `trigger` (`on_demand` or `scheduled`) of its run.
-- The result list holds only runs that got an answer from Knowledge. A run without a post, without a readable channel or past its deadline has no result, and only its operation tells about it.
+- The result list holds only runs that got an answer from Knowledge. A run without a post, without a readable channel or past its deadline has no result. The operation of an on-demand run tells about it, and for a scheduled run a [notice](#notices-about-scheduled-digests).
 - A list accepts a `page_size` from 1 to 100 and returns at most `RATATOSKR__LIMITS__PAGE_SIZE` items. Zero, more than 100 or a non-number gives `400`.
 - While more items follow, a list has `next_cursor`. The same request with this value in `cursor` gives the items after it, so every item can be reached. Items that arrive in between do not move the later pages. The last page has no `next_cursor`. A cursor is opaque, and one that names no item of the caller gives `400` with an empty body, whether it is malformed, unknown or of another owner.
 
@@ -317,7 +342,7 @@ Tests: `tests/privacy.rs`, `tests/retention_worker.rs`, `tests/manifest_retentio
 
 ## Schema
 
-The one current schema `channel_digests` holds the last answer of Telegram about the session, channels, subscriptions, post revisions, runs, manifests with their sources, results, leases, and the `outbox` and the `inbox` of `ratatoskr-service-runtime`. A terminal run never changes its state.
+The one current schema `channel_digests` holds the last answer of Telegram about the session, the failures that an owner was told, channels, subscriptions, post revisions, runs, manifests with their sources, results, leases, and the `outbox` and the `inbox` of `ratatoskr-service-runtime`. A terminal run never changes its state.
 
 The API and the worker apply this schema at every start, one process at a time, and in one transaction. A repetition does not wait for transactions that write.
 

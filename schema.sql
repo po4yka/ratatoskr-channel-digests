@@ -9,6 +9,19 @@ create table if not exists channel_digests.provider_status (
     updated_at timestamptz not null default now()
 );
 
+-- Why the schedule of an owner fails, as far as the owner was told. A reason is told once: its row
+-- goes when a scheduled run of the owner ends well, or for `session_refused` when a session works.
+-- All rows of an owner go with the first active subscription after none.
+create table if not exists channel_digests.announced_failures (
+    owner_id uuid not null,
+    reason text not null check (reason in (
+        'session_refused', 'provider_unavailable', 'channels_not_found', 'manifest_invalid',
+        'deadline_exceeded', 'recap_unavailable', 'recap_failed'
+    )),
+    announced_at timestamptz not null default now(),
+    primary key (owner_id, reason)
+);
+
 create table if not exists channel_digests.channels (
     channel_id uuid primary key,
     username text not null unique check (username = lower(username)),
@@ -64,7 +77,15 @@ begin
     select s.* into existing_subscription
     from channel_digests.subscriptions s
     where s.owner_id = requested_owner_id and s.channel_id = selected_channel_id;
-    if found then
+    -- What an owner was told before a time without subscriptions is no news of the new schedule.
+    if requested_enabled and not exists (
+        select 1 from channel_digests.subscriptions s
+        where s.owner_id = requested_owner_id and s.enabled
+    ) then
+        delete from channel_digests.announced_failures f where f.owner_id = requested_owner_id;
+    end if;
+    -- `found` tells about the last statement, so the row itself is asked.
+    if existing_subscription.subscription_id is not null then
         if requested_enabled and not existing_subscription.enabled and (
             select count(*) from channel_digests.subscriptions s
             where s.owner_id = requested_owner_id and s.enabled

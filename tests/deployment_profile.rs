@@ -165,6 +165,31 @@ fn the_worker_example_pins_the_retention_keys() -> TestResult {
 }
 
 #[test]
+fn the_worker_example_names_the_web_client_for_the_link_of_a_notification() -> TestResult {
+    let mut entries = example("worker.conf.example")?;
+    // Not active: a placeholder that nobody replaced would put a dead link into every message.
+    assert_eq!(
+        Config::from_environment(Role::Worker, entries.clone())?.web_base_url,
+        None
+    );
+    let path = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR")?)
+        .join("deploy/systemd/worker.conf.example");
+    let text = std::fs::read_to_string(path)?;
+    let (key, address) = text
+        .lines()
+        .filter_map(|line| line.strip_prefix('#')?.split_once('='))
+        .find(|(key, _)| *key == "RATATOSKR__NOTIFICATIONS__WEB_BASE_URL")
+        .ok_or("the worker example shows the key of the web client")?;
+    entries.push((key.to_owned(), address.to_owned()));
+    let worker = Config::from_environment(Role::Worker, entries)?;
+    assert_eq!(
+        worker.web_base_url.as_deref(),
+        Some("https://web.example.com")
+    );
+    Ok(())
+}
+
+#[test]
 fn the_worker_example_documents_the_schedule_owner_prerequisite() -> TestResult {
     let path = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR")?)
         .join("deploy/systemd/worker.conf.example");
